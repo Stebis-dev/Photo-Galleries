@@ -1,7 +1,7 @@
 import type { Device } from "../../config/types";
 
 /**
- * Pure layout planners for the editorial and cinematic layouts.
+ * Pure layout planners for the masonry, editorial and cinematic layouts.
  * They only look at aspect ratios (width / height), so they are easy to test.
  */
 
@@ -69,3 +69,20 @@ export function planCinematic(ratios: readonly number[], device: Device): number
 }
 
 export const CINEMATIC_RATIO: Record<Device, number> = { desktop: 2.2, tablet: 1.9, mobile: 1.5 };
+
+/**
+ * Masonry columns that keep the gallery's sort order readable left to right:
+ * photo i goes to column i % columns, so every "row" across the columns
+ * holds consecutive photos (1 2 3 / 4 5 6 …).
+ *
+ * The usual "shortest column first" masonry balances column heights but
+ * scrambles the order and reshuffles whenever a photo's real size arrives,
+ * which makes a carefully sorted gallery look random. Here, uneven column
+ * ends are the price for a stable, predictable order.
+ */
+export function planMasonryColumns(count: number, columns: number): number[][] {
+  const n = Math.max(1, Math.min(Math.floor(columns) || 1, Math.max(count, 1)));
+  const result: number[][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < count; i += 1) result[i % n].push(i);
+  return result;
+}

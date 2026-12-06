@@ -1,8 +1,9 @@
 import type { LayoutName } from "../../config/types";
-import { JustifiedLayout, MasonryLayout } from "./AlbumLayouts";
+import { JustifiedLayout } from "./AlbumLayouts";
 import { CinematicLayout } from "./CinematicLayout";
 import { EditorialLayout } from "./EditorialLayout";
 import { GridLayout } from "./GridLayout";
+import { MasonryLayout } from "./MasonryLayout";
 import { SingleColumnLayout } from "./SingleColumnLayout";
 import type { LayoutProps } from "./types";
 

@@ -1,5 +1,4 @@
-import { MasonryPhotoAlbum, RowsPhotoAlbum, type Photo } from "react-photo-album";
-import "react-photo-album/masonry.css";
+import { RowsPhotoAlbum, type Photo } from "react-photo-album";
 import "react-photo-album/rows.css";
 import { useMemo, type ComponentPropsWithoutRef } from "react";
 import { edgeForDisplay } from "../../sources/photos";
@@ -53,12 +52,6 @@ function shared({ config, dpr, onOpen }: LayoutProps) {
         : undefined,
     },
   };
-}
-
-export function MasonryLayout(props: LayoutProps) {
-  const photos = useAlbumPhotos(props.photos);
-  const columns = Math.min(props.config.gallery.columns[props.device], Math.max(1, photos.length));
-  return <MasonryPhotoAlbum<AlbumPhoto> photos={photos} columns={columns} {...shared(props)} />;
 }
 
 export function JustifiedLayout(props: LayoutProps) {

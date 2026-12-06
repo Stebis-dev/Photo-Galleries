@@ -344,6 +344,16 @@
 .pg-grid {
   display: grid;
 }
+.pg-masonry {
+  display: flex;
+  align-items: flex-start;
+}
+.pg-masonry-column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
 .pg-editorial {
   display: flex;
   flex-direction: column;
