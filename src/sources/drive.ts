@@ -1,0 +1,114 @@
+import { createDefaultConfig } from "../config/defaults";
+import { CONFIG_FILENAME, parseConfigText } from "../config/io";
+import type { GalleryConfig } from "../config/types";
+import { createDriveClient, DriveError, type DriveClient, type DriveFile } from "../drive/api";
+import { driveFolderUrl, type DriveFolderRef } from "../drive/url";
+import { normaliseTimestamp, prettifyName, sortPhotos, stripExtension } from "./photos";
+import type { GalleryPhoto, LoadedGallery } from "./types";
+
+/**
+ * Loads a gallery from a publicly shared Google Drive folder.
+ *
+ * Image delivery strategy (see README → "How images are served"):
+ * 1. `thumbnailLink` from the Drive API (documented field). It is a short-lived
+ *    signed URL on lh3.googleusercontent.com; its size suffix (`=s220`) is
+ *    rewritten to request a larger rendition. Fast, resized, CDN-served.
+ * 2. `drive.google.com/thumbnail?id=…&sz=…` (undocumented but long-standing)
+ *    as a fallback when the signed link has expired or is unavailable.
+ * 3. `files.get?alt=media` (documented API) – the original file. Always works
+ *    for public files but is slow and counts against download quotas, so it is
+ *    only used as the last resort, and only for formats browsers can decode.
+ */
+
+const BROWSER_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"]);
+
+export function isDisplayableImage(file: Pick<DriveFile, "mimeType" | "hasThumbnail" | "thumbnailLink">): boolean {
+  if (!file.mimeType.startsWith("image/")) return false;
+  // HEIC/TIFF/RAW etc. are only displayable through Drive-rendered thumbnails.
+  return BROWSER_IMAGE_TYPES.has(file.mimeType) || Boolean(file.thumbnailLink) || file.hasThumbnail === true;
+}
+
+export function resizeThumbnailLink(link: string, longestEdge: number): string {
+  if (/=s\d+[^/=]*$/.test(link)) return link.replace(/=s\d+[^/=]*$/, `=s${longestEdge}`);
+  if (/=w\d+[^/=]*$/.test(link)) return link.replace(/=w\d+[^/=]*$/, `=s${longestEdge}`);
+  return link;
+}
+
+export function driveFileToPhoto(file: DriveFile, client: Pick<DriveClient, "mediaUrl">): GalleryPhoto {
+  const meta = file.imageMediaMetadata ?? {};
+  let width = meta.width ?? 0;
+  let height = meta.height ?? 0;
+  if ((meta.rotation ?? 0) % 2 === 1) [width, height] = [height, width];
+  const hasDimensions = width > 0 && height > 0;
+  const rk = file.resourceKey ? `&resourcekey=${encodeURIComponent(file.resourceKey)}` : "";
+
+  return {
+    id: file.id,
+    name: file.name,
+    title: stripExtension(file.name),
+    mimeType: file.mimeType,
+    width: hasDimensions ? width : 1500,
+    height: hasDimensions ? height : 1000,
+    hasDimensions,
+    createdTime: file.createdTime,
+    modifiedTime: file.modifiedTime,
+    takenTime: normaliseTimestamp(meta.time),
+    sources(longestEdge) {
+      const urls: string[] = [];
+      if (file.thumbnailLink) urls.push(resizeThumbnailLink(file.thumbnailLink, longestEdge));
+      urls.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=s${longestEdge}${rk}`);
+      if (BROWSER_IMAGE_TYPES.has(file.mimeType)) urls.push(client.mediaUrl(file.id));
+      return urls;
+    },
+    downloadUrl: file.webContentLink ?? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(file.id)}${rk}`,
+  };
+}
+
+/** Picks the most recently modified config.json in the folder. */
+export function findConfigFile(files: readonly DriveFile[]): DriveFile | undefined {
+  return files
+    .filter((f) => f.name.trim().toLowerCase() === CONFIG_FILENAME && !f.mimeType.startsWith("application/vnd.google-apps"))
+    .sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""))[0];
+}
+
+export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient): Promise<LoadedGallery> {
+  const [folder, files] = await Promise.all([client.getFolder(ref), client.listFolder(ref)]);
+
+  const imageFiles = files.filter(isDisplayableImage);
+  const photos = imageFiles.map((f) => driveFileToPhoto(f, client));
+  const configFile = findConfigFile(files);
+
+  let publishedConfig: GalleryConfig | null = null;
+  const configWarnings: string[] = [];
+  if (configFile) {
+    try {
+      const text = await client.fetchText(configFile.id, { resourceKey: configFile.resourceKey, folder: ref });
+      const parsed = parseConfigText(text);
+      publishedConfig = parsed.config;
+      configWarnings.push(...parsed.warnings);
+    } catch (error) {
+      const message = error instanceof DriveError ? error.friendlyMessage : (error as Error).message;
+      configWarnings.push(`config.json could not be read: ${message} Default settings are shown.`);
+    }
+  }
+
+  const defaults = createDefaultConfig({
+    title: prettifyName(folder.name),
+    coverFileId: sortPhotos(photos, "name", "asc")[0]?.id,
+  });
+
+  return {
+    source: { kind: "drive", ...ref },
+    folderName: folder.name,
+    photos,
+    publishedConfig,
+    configWarnings,
+    config: publishedConfig ?? defaults,
+    folderUrl: driveFolderUrl(ref),
+    skippedFiles: files.length - imageFiles.length - (configFile ? 1 : 0),
+  };
+}
+
+export function createSiteDriveClient(): DriveClient {
+  return createDriveClient({ apiKey: (import.meta.env.VITE_GOOGLE_API_KEY ?? "").trim() });
+}

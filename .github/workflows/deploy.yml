@@ -1,0 +1,59 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - run: npm ci
+
+      - run: npm test
+
+      - name: Build
+        run: npm run build
+        env:
+          # "/<repository>" for project sites, "" for custom domains and <user>.github.io.
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          # A browser key restricted to your site's referrer. It is public in the
+          # built JavaScript either way; storing it as a secret keeps it out of the repo.
+          VITE_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          # The editor is left out of the deployed site unless the repository
+          # variable PUBLIC_EDITOR is set to "true" (Settings → Variables).
+          VITE_PUBLIC_EDITOR: ${{ vars.PUBLIC_EDITOR }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
