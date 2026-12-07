@@ -344,6 +344,10 @@
 .pg-grid {
   display: grid;
 }
+/* Marks the end of the rendered batch; reaching it renders the next one. */
+.pg-more {
+  height: 1px;
+}
 .pg-masonry {
   display: flex;
   align-items: flex-start;

@@ -29,6 +29,7 @@ export type DriveErrorKind =
   | "refererBlocked"
   | "apiDisabled"
   | "rateLimited"
+  | "networkBlocked"
   | "network"
   | "server"
   | "unknown";
@@ -43,6 +44,8 @@ const MESSAGES: Record<DriveErrorKind, string> = {
   refererBlocked: "The site's API key is not allowed on this domain. Add this site to the key's HTTP referrer restrictions.",
   apiDisabled: "The Google Drive API is not enabled for this site's Google Cloud project.",
   rateLimited: "Google Drive is receiving too many requests right now. Please try again in a minute.",
+  networkBlocked:
+    "Google is temporarily blocking file downloads from this network because it saw too many automated-looking requests. It usually clears by itself within a few hours; other networks (e.g. mobile data) are not affected.",
   network: "Could not reach Google Drive. Check your internet connection and try again.",
   server: "Google Drive returned a temporary error. Please try again shortly.",
   unknown: "Google Drive returned an unexpected error.",
@@ -78,8 +81,20 @@ interface GoogleErrorBody {
   };
 }
 
-/** Maps an HTTP status and Google error payload to a typed DriveError. */
-export function classifyDriveError(status: number, body: unknown): DriveError {
+/**
+ * Google's anti-abuse interstitial ("We're sorry... your computer or network
+ * may be sending automated queries"). It is an HTML page, not an API error,
+ * and is tied to the visitor's IP address rather than to the API key.
+ */
+export function isGoogleBlockPage(text: string): boolean {
+  return /automated queries|unusual traffic|<title>\s*Sorry\.\.\.\s*<\/title>/i.test(text);
+}
+
+/** Maps an HTTP status and Google error payload (or raw HTML body) to a typed DriveError. */
+export function classifyDriveError(status: number, body: unknown, rawText = ""): DriveError {
+  if ((status === 403 || status === 429) && body == null && isGoogleBlockPage(rawText)) {
+    return new DriveError("networkBlocked", { status, reason: "automatedQueries" });
+  }
   const err = (body as GoogleErrorBody | null)?.error;
   const reasons = [
     ...(err?.errors ?? []).map((e) => e.reason ?? ""),
@@ -156,7 +171,6 @@ export interface DriveClient {
   getFolder(ref: DriveFolderRef): Promise<DriveFolder>;
   listFolder(ref: DriveFolderRef): Promise<DriveFile[]>;
   fetchText(fileId: string, options?: { resourceKey?: string; folder?: DriveFolderRef }): Promise<string>;
-  mediaUrl(fileId: string): string;
 }
 
 export function createDriveClient(options: DriveClientOptions): DriveClient {
@@ -186,13 +200,15 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
       throw new DriveError("network", { detail: (error as Error)?.message });
     }
     if (!response.ok) {
+      let text = "";
       let body: unknown = null;
       try {
-        body = await response.json();
+        text = await response.text();
+        body = JSON.parse(text);
       } catch {
-        /* ignore non-JSON error bodies */
+        /* non-JSON error bodies, e.g. Google's HTML block page */
       }
-      throw classifyDriveError(response.status, body);
+      throw classifyDriveError(response.status, body, text);
     }
     return as === "json" ? response.json() : response.text();
   }
@@ -277,13 +293,6 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
         [opts.folder?.folderId ?? "", opts.folder?.resourceKey],
       ]);
       return request<string>(url.toString(), headers, "text");
-    },
-
-    mediaUrl(fileId) {
-      const url = new URL(`${DRIVE_API}/files/${encodeURIComponent(fileId)}`);
-      url.searchParams.set("alt", "media");
-      url.searchParams.set("key", apiKey);
-      return url.toString();
     },
   };
 }

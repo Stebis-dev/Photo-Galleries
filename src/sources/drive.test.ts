@@ -1,12 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { serializeConfig } from "../config/io";
 import { createDefaultConfig } from "../config/defaults";
 import { DriveError, type DriveClient, type DriveFile } from "../drive/api";
+import { createConfigCache } from "./configCache";
 import { driveFileToPhoto, findConfigFile, isDisplayableImage, loadDriveGallery, resizeThumbnailLink } from "./drive";
 import { sortPhotos } from "./photos";
 
 const FOLDER = "1FolderIdForTesting000";
-const fakeMedia = { mediaUrl: (id: string) => `https://www.googleapis.com/drive/v3/files/${id}?alt=media&key=k` };
 
 const file = (over: Partial<DriveFile>): DriveFile => ({ id: "f1", name: "a.jpg", mimeType: "image/jpeg", ...over });
 
@@ -20,7 +20,6 @@ function fakeClient(files: DriveFile[], texts: Record<string, string | Error> = 
       if (value instanceof Error) throw value;
       return value ?? "";
     },
-    mediaUrl: fakeMedia.mediaUrl,
   };
 }
 
@@ -50,19 +49,15 @@ describe("Drive photo mapping", () => {
         webContentLink: "https://drive.google.com/uc?id=img1&export=download",
         imageMediaMetadata: { width: 6000, height: 4000, rotation: 1, time: "2024:08:16 12:34:56" },
       }),
-      fakeMedia,
     );
     expect(photo).toMatchObject({ width: 4000, height: 6000, hasDimensions: true, title: "DSC_0001", takenTime: "2024-08-16T12:34:56" });
-    expect(photo.sources(1280)).toEqual([
-      "https://lh3.googleusercontent.com/t=s1280",
-      "https://drive.google.com/thumbnail?id=img1&sz=s1280",
-      "https://www.googleapis.com/drive/v3/files/img1?alt=media&key=k",
-    ]);
+    // Never the original via the API: mass full-size downloads get the visitor's network blocked.
+    expect(photo.sources(1280)).toEqual(["https://lh3.googleusercontent.com/t=s1280", "https://drive.google.com/thumbnail?id=img1&sz=s1280"]);
     expect(photo.downloadUrl).toBe("https://drive.google.com/uc?id=img1&export=download");
   });
 
   it("uses a placeholder ratio when dimensions are unknown and never serves HEIC originals", () => {
-    const photo = driveFileToPhoto(file({ id: "h", mimeType: "image/heic", hasThumbnail: true }), fakeMedia);
+    const photo = driveFileToPhoto(file({ id: "h", mimeType: "image/heic", hasThumbnail: true }));
     expect(photo).toMatchObject({ width: 1500, height: 1000, hasDimensions: false });
     expect(photo.sources(640)).toEqual(["https://drive.google.com/thumbnail?id=h&sz=s640"]);
   });
@@ -112,6 +107,48 @@ describe("loadDriveGallery", () => {
     expect(denied.configWarnings[0]).toMatch(/Access to this folder was denied/);
   });
 
+  describe("config.json cache", () => {
+    const memory = () => {
+      const map = new Map<string, string>();
+      return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };
+    };
+    const cfgFile = (modifiedTime: string) => file({ id: "cfg", name: "config.json", mimeType: "application/json", modifiedTime });
+    const v1 = serializeConfig(createDefaultConfig({ title: "Version 1" }));
+    const v2 = serializeConfig(createDefaultConfig({ title: "Version 2" }));
+
+    it("downloads config.json only when Drive reports a new version", async () => {
+      const cache = createConfigCache(memory());
+      const client = fakeClient([...images, cfgFile("2026-12-01T10:00:00Z")], { cfg: v1 });
+      const fetchText = vi.spyOn(client, "fetchText");
+
+      expect((await loadDriveGallery({ folderId: FOLDER }, client, cache)).config.title).toBe("Version 1");
+      expect((await loadDriveGallery({ folderId: FOLDER }, client, cache)).config.title).toBe("Version 1");
+      expect(fetchText).toHaveBeenCalledTimes(1);
+
+      client.listFolder = async () => [...images, cfgFile("2026-12-02T10:00:00Z")];
+      client.fetchText = async () => v2;
+      expect((await loadDriveGallery({ folderId: FOLDER }, client, cache)).config.title).toBe("Version 2");
+    });
+
+    it("falls back to the cached copy when the download is blocked", async () => {
+      const cache = createConfigCache(memory());
+      await loadDriveGallery({ folderId: FOLDER }, fakeClient([...images, cfgFile("2026-12-01T10:00:00Z")], { cfg: v1 }), cache);
+
+      const blocked = fakeClient([...images, cfgFile("2026-12-02T10:00:00Z")], { cfg: new DriveError("networkBlocked") });
+      const gallery = await loadDriveGallery({ folderId: FOLDER }, blocked, cache);
+      expect(gallery.config.title).toBe("Version 1");
+      expect(gallery.configWarnings[0]).toMatch(/last copy saved in this browser/);
+      expect(gallery.configWarnings[0]).toMatch(/temporarily blocking/);
+    });
+
+    it("ignores corrupt cache entries", () => {
+      const storage = memory();
+      storage.setItem("photo-galleries:config:v1:cfg", "{oops");
+      expect(createConfigCache(storage).get("cfg")).toBeNull();
+      expect(createConfigCache(null).get("cfg")).toBeNull();
+    });
+  });
+
   it("propagates folder errors", async () => {
     const client = fakeClient(images);
     client.getFolder = async () => {
@@ -122,7 +159,7 @@ describe("loadDriveGallery", () => {
 });
 
 describe("sortPhotos", () => {
-  const mk = (name: string, takenTime?: string) => ({ ...driveFileToPhoto(file({ id: name, name }), fakeMedia), takenTime });
+  const mk = (name: string, takenTime?: string) => ({ ...driveFileToPhoto(file({ id: name, name })), takenTime });
   it("sorts names naturally and dates with undated photos last", () => {
     const photos = [mk("IMG_10.jpg", "2024-01-03"), mk("IMG_2.jpg"), mk("IMG_1.jpg", "2024-01-05")];
     expect(sortPhotos(photos, "name", "asc").map((p) => p.name)).toEqual(["IMG_1.jpg", "IMG_2.jpg", "IMG_10.jpg"]);

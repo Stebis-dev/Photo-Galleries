@@ -212,18 +212,23 @@ Drive offers no official public image CDN, so each photo gets an ordered list of
 
 1. **`thumbnailLink`** from the Drive API (a documented field). It points to Google's image CDN (`lh3.googleusercontent.com`), is resized on the fly by rewriting its `=s220` suffix to the size the layout needs (240 – 2560 px), and loads fast. *Limitations:* the link is **short-lived** (hours) and the size suffix is not formally documented. If a page stays open long enough for links to expire, the next fallback is used.
 2. **`https://drive.google.com/thumbnail?id=…&sz=s…`** – undocumented but long-standing. Used only as a fallback.
-3. **`files.get?alt=media`** (documented API) – the original file. Always works for public files but downloads the full-size original (slow, counts towards download quotas), so it is the last resort and only used for formats browsers can decode.
+Originals are deliberately **not** loaded through the API (`files.get?alt=media`). A gallery that falls back to full-size API downloads for many photos at once looks like scraping to Google, which then blocks file downloads from the visitor's whole network for a few hours (see [Troubleshooting](#troubleshooting)). If both thumbnail URLs fail, the tile shows a placeholder instead.
 
 Further notes:
 
 - **No CORS issues for display**: images are loaded with `<img>` elements, which do not need CORS. API calls (`fetch`) go to `www.googleapis.com`, which supports CORS.
 - **Downloads**: the viewer's download button and the originals use Drive's `webContentLink` (`drive.google.com/uc?export=download`). Google may show a *“can't scan for viruses”* page for large files and may temporarily block downloads of very popular files (download quota). **Download all** opens the Drive folder, where Drive's own *Download* zips the folder.
 - **Dimensions** come from Drive's `imageMediaMetadata` (EXIF rotation applied). For files without metadata a 3:2 placeholder is used until the thumbnail loads; the real ratio is then applied.
-- **Formats**: anything Drive can preview is displayed via thumbnails, including HEIC; the original-file fallback is limited to JPEG/PNG/WebP/GIF/AVIF/BMP. Non-image files and sub-folders are ignored.
-- **Resource keys**: folders shared before Google's 2021 security update may need a resource key. Links containing `resourcekey=` are handled (`&rk=` in gallery URLs). Thumbnail links returned by the API are pre-signed and should work; the original-file fallback may not, because browsers cannot send the resource-key header for `<img>` requests.
-- **Caching**: API responses are never cached (`cache: no-store`), so a replaced `config.json` shows up on the next reload. Image renditions use fixed size steps, so the browser cache is reused across layouts.
+- **Formats**: anything Drive can preview is displayed via thumbnails, including HEIC. Non-image files and sub-folders are ignored.
+- **Resource keys**: folders shared before Google's 2021 security update may need a resource key. Links containing `resourcekey=` are handled (`&rk=` in gallery URLs). Thumbnail links returned by the API are pre-signed and should work.
+- **Caching**: the folder listing is never cached (`cache: no-store`). `config.json` is the only file whose contents are downloaded through the API, and that download is the request Google limits most for anonymous visitors, so each browser keeps a copy in `localStorage` and downloads it again only when the listing reports a newer `modifiedTime`. A replaced `config.json` therefore still shows up on the next reload. If the download fails, the last saved copy is used and a warning is reported. Image renditions use fixed size steps, so the browser cache is reused across layouts.
 - **Large folders**: listings are paginated (1,000 files per request). Galleries of 1,000+ photos work; only images near the viewport are requested.
 - **Sub-folders** are not traversed — one folder is one gallery.
+
+### Troubleshooting
+
+- **`403` on `…/files/<id>?alt=media` with an HTML page saying *“We're sorry… your computer or network may be sending automated queries”*.** This is Google's anti-abuse block. It applies to an **IP address**, not to your API key or quota: other networks (e.g. a phone on mobile data) keep working, and changing the key does not help. It only affects file downloads; the folder listing keeps working. It usually lifts by itself within a few hours, sooner if you stop reloading. Heavy reloading during development (many photos × many reloads) is the usual trigger. While it lasts, galleries fall back to the last cached `config.json` or to the default settings. Versions before the fix also downloaded original photos through the API whenever a thumbnail failed, which made this much more likely.
+- **`403` with JSON mentioning a referrer** – add the site's origin to the API key's restrictions (see [Google Drive API key](#google-drive-api-key)).
 
 ---
 
@@ -263,7 +268,7 @@ Key decisions:
 - **CSS-only cover rendering** (see [Cover framing model](#cover-framing-model)) – no measuring or JS layout for visitors, identical results everywhere.
 - **No OAuth, no Drive writes** in this version. Publishing is “export and upload”. The Drive client is a small interface (`DriveClient`) so an authenticated client with `files.update` could be added later behind the editor's *Export* action without touching the gallery.
 - **Layouts**: masonry and justified rows use React Photo Album; uniform grid, editorial, single-column and cinematic are small custom components (the editorial and cinematic planners are pure functions with tests).
-- **Performance**: lazy loading with an `IntersectionObserver` (about one screen ahead), at most 8 concurrent image downloads, fixed rendition sizes (240 – 2560 px, chosen from the rendered size and device pixel ratio), reserved aspect-ratio boxes (no layout shift), a blurred tiny preview under the cover, skeleton while loading, PhotoSwipe and fonts loaded only when needed, at most 4 concurrent API requests with de-duplication and exponential back-off.
+- **Load order and performance**: (1) folder listing and `config.json`, (2) the cover image — thumbnails wait until it has loaded (or 4 s pass), (3) photo tiles rendered **20 at a time** as the visitor scrolls (`BATCH_SIZE` in `src/gallery/loading.ts`), each image requested only when it is within about half a screen of the viewport. Then: at most 8 concurrent image downloads, fixed rendition sizes (240 – 2560 px, chosen from the rendered size and device pixel ratio), reserved aspect-ratio boxes (no layout shift), a blurred tiny preview under the cover, skeleton while loading, PhotoSwipe and fonts loaded only when needed, at most 4 concurrent API requests with de-duplication and exponential back-off.
 - **Validation without a schema library** – a small hand-written validator keeps the bundle light and produces readable warnings.
 
 ---

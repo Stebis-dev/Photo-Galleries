@@ -30,12 +30,14 @@ interface CoverProps {
   photo: GalleryPhoto | undefined;
   editing?: CoverEditing;
   onScrollDown?: () => void;
+  /** The cover image finished loading (or failed): other images may start. */
+  onImageSettled?: () => void;
 }
 
 const FONT_SCALE: Record<Device, number> = { desktop: 1, tablet: 0.78, mobile: 0.56 };
 const EDGE_PADDING: Record<Device, number> = { desktop: 64, tablet: 40, mobile: 22 };
 
-export function Cover({ config, photo, editing, onScrollDown }: CoverProps) {
+export function Cover({ config, photo, editing, onScrollDown, onImageSettled }: CoverProps) {
   const { device, vh } = useViewport();
   const { cover, appearance, photographer } = config;
   const style = cover.enabled ? cover.style : "none";
@@ -77,7 +79,7 @@ export function Cover({ config, photo, editing, onScrollDown }: CoverProps) {
   }
 
   const frame = (frameStyle: CSSProperties, children?: ReactNode) => (
-    <CoverFrame photo={photo} framing={framing} device={device} config={config} editing={editing} style={frameStyle}>
+    <CoverFrame photo={photo} framing={framing} device={device} config={config} editing={editing} style={frameStyle} onImageSettled={onImageSettled}>
       {children}
     </CoverFrame>
   );
@@ -154,10 +156,11 @@ interface CoverFrameProps {
   editing?: CoverEditing;
   style?: CSSProperties;
   children?: ReactNode;
+  onImageSettled?: () => void;
 }
 
 /** The cropped, zoomed cover image. Pure CSS rendering → identical everywhere. */
-export function CoverFrame({ photo, framing, device, config, editing, style, children }: CoverFrameProps) {
+export function CoverFrame({ photo, framing, device, config, editing, style, children, onImageSettled }: CoverFrameProps) {
   const [ref, size] = useElementSize<HTMLDivElement>();
   const dpr = useDevicePixelRatio();
   const [loaded, setLoaded] = useState(false);
@@ -199,7 +202,11 @@ export function CoverFrame({ photo, framing, device, config, editing, style, chi
         className="pg-cover-img"
         style={imgStyle}
         draggable={false}
-        onLoaded={() => setLoaded(true)}
+        onLoaded={() => {
+          setLoaded(true);
+          onImageSettled?.();
+        }}
+        onFailed={onImageSettled}
       />
       <div className="pg-cover-overlay" style={{ background: config.cover.overlay.color, opacity: config.cover.overlay.opacity }} />
       {children}

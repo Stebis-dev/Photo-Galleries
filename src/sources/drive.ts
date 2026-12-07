@@ -2,6 +2,7 @@ import { createDefaultConfig } from "../config/defaults";
 import { CONFIG_FILENAME, parseConfigText } from "../config/io";
 import type { GalleryConfig } from "../config/types";
 import { createDriveClient, DriveError, type DriveClient, type DriveFile } from "../drive/api";
+import { browserConfigCache, type ConfigCache } from "./configCache";
 import { driveFolderUrl, type DriveFolderRef } from "../drive/url";
 import { normaliseTimestamp, prettifyName, sortPhotos, stripExtension } from "./photos";
 import type { GalleryPhoto, LoadedGallery } from "./types";
@@ -15,9 +16,11 @@ import type { GalleryPhoto, LoadedGallery } from "./types";
  *    rewritten to request a larger rendition. Fast, resized, CDN-served.
  * 2. `drive.google.com/thumbnail?id=…&sz=…` (undocumented but long-standing)
  *    as a fallback when the signed link has expired or is unavailable.
- * 3. `files.get?alt=media` (documented API) – the original file. Always works
- *    for public files but is slow and counts against download quotas, so it is
- *    only used as the last resort, and only for formats browsers can decode.
+ *
+ * Originals are deliberately NOT fetched through `files.get?alt=media`: a
+ * gallery falling back to full-size API downloads for many photos at once
+ * looks like scraping to Google, which then blocks the visitor's whole
+ * network ("automated queries") — including the config.json download.
  */
 
 const BROWSER_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp"]);
@@ -34,7 +37,7 @@ export function resizeThumbnailLink(link: string, longestEdge: number): string {
   return link;
 }
 
-export function driveFileToPhoto(file: DriveFile, client: Pick<DriveClient, "mediaUrl">): GalleryPhoto {
+export function driveFileToPhoto(file: DriveFile): GalleryPhoto {
   const meta = file.imageMediaMetadata ?? {};
   let width = meta.width ?? 0;
   let height = meta.height ?? 0;
@@ -57,7 +60,6 @@ export function driveFileToPhoto(file: DriveFile, client: Pick<DriveClient, "med
       const urls: string[] = [];
       if (file.thumbnailLink) urls.push(resizeThumbnailLink(file.thumbnailLink, longestEdge));
       urls.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=s${longestEdge}${rk}`);
-      if (BROWSER_IMAGE_TYPES.has(file.mimeType)) urls.push(client.mediaUrl(file.id));
       return urls;
     },
     downloadUrl: file.webContentLink ?? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(file.id)}${rk}`,
@@ -71,24 +73,54 @@ export function findConfigFile(files: readonly DriveFile[]): DriveFile | undefin
     .sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""))[0];
 }
 
-export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient): Promise<LoadedGallery> {
+/**
+ * Gets config.json's text, downloading it only when Drive reports a version
+ * the cache does not have. If the download fails, a previously cached copy
+ * is used (with a warning) rather than falling back to defaults.
+ */
+async function readConfigText(
+  configFile: DriveFile,
+  ref: DriveFolderRef,
+  client: DriveClient,
+  cache: ConfigCache,
+  warnings: string[],
+): Promise<string | null> {
+  const cached = cache.get(configFile.id);
+  if (cached && configFile.modifiedTime && cached.modifiedTime === configFile.modifiedTime) return cached.text;
+  try {
+    const text = await client.fetchText(configFile.id, { resourceKey: configFile.resourceKey, folder: ref });
+    if (configFile.modifiedTime) cache.set(configFile.id, { modifiedTime: configFile.modifiedTime, text });
+    return text;
+  } catch (error) {
+    const message = error instanceof DriveError ? error.friendlyMessage : (error as Error).message;
+    if (cached) {
+      warnings.push(`The latest config.json could not be downloaded, so the last copy saved in this browser is shown. ${message}`);
+      return cached.text;
+    }
+    warnings.push(`config.json could not be read: ${message} Default settings are shown.`);
+    return null;
+  }
+}
+
+export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient, cache: ConfigCache = browserConfigCache()): Promise<LoadedGallery> {
   const [folder, files] = await Promise.all([client.getFolder(ref), client.listFolder(ref)]);
 
   const imageFiles = files.filter(isDisplayableImage);
-  const photos = imageFiles.map((f) => driveFileToPhoto(f, client));
+  const photos = imageFiles.map((f) => driveFileToPhoto(f));
   const configFile = findConfigFile(files);
 
   let publishedConfig: GalleryConfig | null = null;
   const configWarnings: string[] = [];
   if (configFile) {
-    try {
-      const text = await client.fetchText(configFile.id, { resourceKey: configFile.resourceKey, folder: ref });
-      const parsed = parseConfigText(text);
-      publishedConfig = parsed.config;
-      configWarnings.push(...parsed.warnings);
-    } catch (error) {
-      const message = error instanceof DriveError ? error.friendlyMessage : (error as Error).message;
-      configWarnings.push(`config.json could not be read: ${message} Default settings are shown.`);
+    const text = await readConfigText(configFile, ref, client, cache, configWarnings);
+    if (text != null) {
+      try {
+        const parsed = parseConfigText(text);
+        publishedConfig = parsed.config;
+        configWarnings.push(...parsed.warnings);
+      } catch (error) {
+        configWarnings.push(`config.json could not be read: ${(error as Error).message} Default settings are shown.`);
+      }
     }
   }
 

@@ -30,6 +30,13 @@ describe("classifyDriveError", () => {
     expect(classifyDriveError(status, body).kind).toBe(kind);
   });
 
+  it("recognises Google's network block page", () => {
+    const html = "<html><head><title>Sorry...</title></head><body><h1>We're sorry...</h1><p>... but your computer or network may be sending automated queries.</p></body></html>";
+    expect(classifyDriveError(403, null, html).kind).toBe("networkBlocked");
+    expect(classifyDriveError(403, null, "<html>other</html>").kind).toBe("forbidden");
+    expect(new DriveError("networkBlocked").retryable).toBe(false);
+  });
+
   it("marks only transient errors as retryable", () => {
     expect(new DriveError("rateLimited").retryable).toBe(true);
     expect(new DriveError("network").retryable).toBe(true);
@@ -123,5 +130,13 @@ describe("Drive client", () => {
       return new Response('{"title":"x"}', { status: 200 });
     });
     await expect(client(fetchImpl as unknown as typeof fetch).fetchText(ID)).resolves.toBe('{"title":"x"}');
+  });
+
+  it("does not retry when Google blocks the network (retrying makes it worse)", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("<html><title>Sorry...</title>automated queries</html>", { status: 403, headers: { "Content-Type": "text/html" } }),
+    );
+    await expect(client(fetchImpl as unknown as typeof fetch).fetchText(ID)).rejects.toMatchObject({ kind: "networkBlocked" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

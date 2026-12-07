@@ -1,5 +1,5 @@
 import { Download, ImageOff } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { GalleryConfig } from "../config/types";
 import { Cover, type CoverEditing } from "../cover/Cover";
 import { deviceForWidth } from "../cover/framing";
@@ -10,6 +10,7 @@ import type { LoadedGallery } from "../sources/types";
 import { openLightbox } from "../viewer/lightbox";
 import { useResolvedPhotos } from "./dimensions";
 import { LAYOUT_COMPONENTS } from "./layouts";
+import { BATCH_SIZE, COVER_WAIT_MS, ImageGateContext, nextBatchLimit } from "./loading";
 import { ViewportContext, type GalleryViewport } from "./viewport";
 
 interface GalleryViewProps {
@@ -44,6 +45,40 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
     () => resolved.find((p) => p.id === config.cover.fileId) ?? photos[0],
     [resolved, photos, config.cover.fileId],
   );
+
+  // 1) Cover first: other images wait until it has loaded or failed (or a timeout).
+  const coverHasImage = config.cover.enabled && config.cover.style !== "none" && Boolean(coverPhoto);
+  const [gateOpen, setGateOpen] = useState(!coverHasImage);
+  const openGate = useCallback(() => setGateOpen(true), []);
+  useEffect(() => {
+    if (gateOpen) return;
+    if (!coverHasImage) {
+      setGateOpen(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setGateOpen(true), COVER_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [gateOpen, coverHasImage]);
+
+  // 2) Then photos are rendered in batches as the visitor scrolls towards the end.
+  const [limit, setLimit] = useState(BATCH_SIZE);
+  useEffect(() => setLimit(BATCH_SIZE), [gallery]);
+  const shown = useMemo(() => (photos.length > limit ? photos.slice(0, limit) : photos), [photos, limit]);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const laidOut = contentSize.width > 0;
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!gateOpen || !laidOut || !el || limit >= photos.length) return;
+    // Re-created after every batch, so a still-visible sentinel triggers the next one.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setLimit((current) => nextBatchLimit(current, photos.length));
+      },
+      { root: scrollContainer ?? null, rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [gateOpen, limit, photos.length, scrollContainer, laidOut]);
 
   const ctx: GalleryViewport = useMemo(
     () => ({ width: rootSize.width, device, vh: viewport.vh, heightPx: viewport.heightPx, preview: Boolean(viewport.preview) }),
@@ -85,8 +120,9 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
 
   return (
     <ViewportContext.Provider value={ctx}>
+      <ImageGateContext.Provider value={gateOpen}>
       <div ref={rootRef} className={`pg-root pg-theme-${appearance.theme} pg-device-${device}`} style={vars}>
-        <Cover config={config} photo={coverPhoto} editing={coverEditing} onScrollDown={scrollToIntro} />
+        <Cover config={config} photo={coverPhoto} editing={coverEditing} onScrollDown={scrollToIntro} onImageSettled={openGate} />
 
         <div ref={introRef} />
         <header className="pg-bar" style={{ paddingInline: SIDE_PADDING[device] }}>
@@ -127,7 +163,7 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
           ) : (
             contentSize.width > 0 && (
               <Layout
-                photos={photos}
+                photos={shown}
                 config={config}
                 device={device}
                 width={contentSize.width}
@@ -136,6 +172,7 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
               />
             )
           )}
+          {laidOut && shown.length < photos.length && <div ref={sentinelRef} className="pg-more" aria-hidden />}
         </main>
 
         <footer className="pg-footer" style={{ paddingInline: SIDE_PADDING[device] }}>
@@ -175,6 +212,7 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
           )}
         </footer>
       </div>
+      </ImageGateContext.Provider>
     </ViewportContext.Provider>
   );
 }
