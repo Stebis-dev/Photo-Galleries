@@ -26,6 +26,8 @@ interface PreviewProps {
   onFramingCommit: (device: Device) => void;
   /** Bumped by the sidebar to scroll the preview back to the cover. */
   scrollToTopSignal: number;
+  /** Private galleries: changes when a new Google token arrives (images retry). */
+  imageEpoch?: number;
 }
 
 /**
@@ -33,7 +35,7 @@ interface PreviewProps {
  * viewport (scaled to fit), so breakpoints, cover heights and framing match
  * the published gallery exactly.
  */
-export function Preview({ gallery, config, device, repositioning, setRepositioning, onFramingChange, onFramingCommit, scrollToTopSignal }: PreviewProps) {
+export function Preview({ gallery, config, device, repositioning, setRepositioning, onFramingChange, onFramingCommit, scrollToTopSignal, imageEpoch }: PreviewProps) {
   const [areaRef, area] = useElementSize<HTMLDivElement>();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
 
@@ -121,6 +123,7 @@ export function Preview({ gallery, config, device, repositioning, setRepositioni
                 viewport={{ vh: `${frame.height / 100}px`, heightPx: frame.height, preview: true }}
                 coverEditing={coverEditing}
                 scrollContainer={scroller}
+                imageEpoch={imageEpoch}
               />
             </div>
           </div>

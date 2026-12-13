@@ -25,3 +25,9 @@ export function nextBatchLimit(current: number, total: number, batch = BATCH_SIZ
  * picker) are not affected.
  */
 export const ImageGateContext = createContext(true);
+
+/**
+ * Changes when a new Google access token arrives (private galleries), so
+ * images that failed because the token had expired try again.
+ */
+export const ImageEpochContext = createContext(0);

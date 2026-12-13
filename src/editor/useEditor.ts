@@ -58,7 +58,7 @@ export function useEditor(source: GallerySource | null) {
         clearDraft(key);
         setSavedAt(null);
       } else {
-        const ok = saveDraft(key, config);
+        const ok = saveDraft(key, config, undefined, undefined, source?.kind === "drive" ? source.access : "public");
         setStorageAvailable(ok);
         if (ok) setSavedAt(Date.now());
       }

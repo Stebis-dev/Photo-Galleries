@@ -12,7 +12,9 @@ const file = (over: Partial<DriveFile>): DriveFile => ({ id: "f1", name: "a.jpg"
 
 function fakeClient(files: DriveFile[], texts: Record<string, string | Error> = {}): DriveClient {
   return {
-    apiKey: "k",
+    mode: "public",
+    sessionKey: () => "public",
+    downloadBlob: async () => new Blob(),
     getFolder: async () => ({ id: FOLDER, name: "summer_photoshoot-2026", mimeType: "application/vnd.google-apps.folder" }),
     listFolder: async () => files,
     fetchText: async (id) => {
@@ -166,5 +168,79 @@ describe("sortPhotos", () => {
     expect(sortPhotos(photos, "name", "desc").map((p) => p.name)).toEqual(["IMG_10.jpg", "IMG_2.jpg", "IMG_1.jpg"]);
     expect(sortPhotos(photos, "dateTaken", "asc").map((p) => p.name)).toEqual(["IMG_10.jpg", "IMG_1.jpg", "IMG_2.jpg"]);
     expect(sortPhotos(photos, "dateTaken", "desc").map((p) => p.name)).toEqual(["IMG_1.jpg", "IMG_10.jpg", "IMG_2.jpg"]);
+  });
+});
+
+describe("private galleries", () => {
+  const privateClient = (files: DriveFile[], texts: Record<string, string> = {}) => {
+    const calls: string[] = [];
+    const client: DriveClient = {
+      mode: "private",
+      sessionKey: () => "private:7",
+      getFolder: async () => {
+        calls.push("getFolder");
+        return { id: FOLDER, name: "Family", mimeType: "application/vnd.google-apps.folder" };
+      },
+      listFolder: async () => {
+        calls.push("listFolder");
+        return files;
+      },
+      fetchText: async (id) => {
+        calls.push(`fetchText:${id}`);
+        return texts[id] ?? "";
+      },
+      downloadBlob: vi.fn(async () => new Blob(["x"])),
+    };
+    return { client, calls };
+  };
+
+  it("verifies folder access before listing, and never falls back to public requests", async () => {
+    const { client, calls } = privateClient([file({ id: "p1", name: "a.jpg" })]);
+    client.getFolder = async () => {
+      calls.push("getFolder");
+      throw new DriveError("accessDenied");
+    };
+    await expect(loadDriveGallery({ folderId: FOLDER }, client)).rejects.toMatchObject({ kind: "accessDenied" });
+    expect(calls).toEqual(["getFolder"]);
+  });
+
+  it("marks photos private, uses only documented thumbnail links and the authenticated loader", async () => {
+    const { client, calls } = privateClient([
+      file({ id: "p1", name: "a.jpg", thumbnailLink: "https://lh3.googleusercontent.com/t=s220", capabilities: { canDownload: true } }),
+      file({ id: "p2", name: "b.jpg", capabilities: { canDownload: false } }),
+    ]);
+    const gallery = await loadDriveGallery({ folderId: FOLDER }, client);
+    expect(calls.slice(0, 2)).toEqual(["getFolder", "listFolder"]);
+    expect(gallery.source).toEqual({ kind: "drive", access: "private", folderId: FOLDER });
+    const [a, b] = gallery.photos;
+    expect(a.sources(800)).toEqual(["https://lh3.googleusercontent.com/t=s800"]);
+    expect(b.sources(800)).toEqual([]); // no undocumented drive.google.com/thumbnail for private files
+    expect(a.downloadUrl).toBeNull();
+    expect(a.private).toMatchObject({ ref: { fileId: "p1" }, canDownload: true });
+    expect(b.private?.canDownload).toBe(false);
+
+    a.private!.loader.setThumbnails("fails");
+    expect(a.sources(800)).toEqual([]);
+
+    const image = await a.private!.loader.acquire(a.private!.ref);
+    expect(client.downloadBlob).toHaveBeenCalledWith("p1", expect.objectContaining({ folder: { folderId: FOLDER } }));
+    image.release();
+    gallery.dispose?.();
+  });
+
+  it("keeps private config.json in memory only", async () => {
+    const setItem = vi.fn();
+    vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem } });
+    try {
+      const published = createDefaultConfig({ title: "Private" });
+      const files = [file({ id: "img", name: "a.jpg" }), file({ id: "cfg", name: "config.json", mimeType: "application/json", modifiedTime: "2026-12-01T00:00:00Z" })];
+      const { client, calls } = privateClient(files, { cfg: serializeConfig(published) });
+      expect((await loadDriveGallery({ folderId: FOLDER }, client)).config.title).toBe("Private");
+      expect((await loadDriveGallery({ folderId: FOLDER }, client)).config.title).toBe("Private");
+      expect(calls.filter((c) => c.startsWith("fetchText"))).toHaveLength(1); // cached in memory
+      expect(setItem).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

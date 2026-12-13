@@ -1,131 +1,29 @@
 import { createLimiter, type Limiter } from "../lib/limiter";
+import { classifyDriveError, DriveError, type DriveMode } from "./errors";
+import { isTrustedDriveUrl, publicAuth, type DriveAuth } from "./strategies";
 import { isValidDriveId, type DriveFolderRef } from "./url";
 
+export { classifyDriveError, DriveError, isAbortError, isGoogleBlockPage, type DriveErrorKind, type DriveMode } from "./errors";
+
 /**
- * Google Drive API v3 client for publicly shared folders.
+ * Google Drive API v3 client (read-only) for public and private galleries.
  *
- * Uses only an API key (no OAuth): every request is anonymous and therefore
- * only sees files shared with "Anyone with the link". Features:
- * - pagination of `files.list`;
- * - de-duplication of identical in-flight requests;
+ * Authentication is delegated to a strategy (`publicAuth` = API key,
+ * `privateAuth` = the visitor's OAuth token), so gallery code is identical
+ * for both. Features:
+ * - pagination of `files.list` with minimal response fields;
+ * - de-duplication of identical in-flight requests (per session);
  * - a small concurrency limit;
- * - retries with exponential back-off for rate limits and transient errors;
+ * - bounded retries with exponential back-off and jitter for rate limits and
+ *   transient errors (never for auth or permission errors);
+ * - cancellation (per call and for the whole session);
  * - typed, user-presentable errors.
  *
- * The client never writes to Drive. Authenticated saving can be added later by
- * passing an OAuth access token to a sibling client with the same interface.
+ * The client never writes to Drive.
  */
 
 export const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
-
-export type DriveErrorKind =
-  | "missingApiKey"
-  | "invalidFolder"
-  | "notFound"
-  | "notAFolder"
-  | "forbidden"
-  | "invalidApiKey"
-  | "refererBlocked"
-  | "apiDisabled"
-  | "rateLimited"
-  | "networkBlocked"
-  | "network"
-  | "server"
-  | "unknown";
-
-const MESSAGES: Record<DriveErrorKind, string> = {
-  missingApiKey: "No Google Drive API key is configured for this site, so Drive folders cannot be loaded. Demo galleries still work.",
-  invalidFolder: "That does not look like a Google Drive folder link or ID.",
-  notFound: "The folder could not be found. It may have been deleted, or it is not shared with “Anyone with the link”.",
-  notAFolder: "The link points to a file, not a folder. Share the whole folder instead.",
-  forbidden: "Access to this folder was denied. Make sure it is shared with “Anyone with the link” (Viewer).",
-  invalidApiKey: "The site's Google Drive API key is invalid.",
-  refererBlocked: "The site's API key is not allowed on this domain. Add this site to the key's HTTP referrer restrictions.",
-  apiDisabled: "The Google Drive API is not enabled for this site's Google Cloud project.",
-  rateLimited: "Google Drive is receiving too many requests right now. Please try again in a minute.",
-  networkBlocked:
-    "Google is temporarily blocking file downloads from this network because it saw too many automated-looking requests. It usually clears by itself within a few hours; other networks (e.g. mobile data) are not affected.",
-  network: "Could not reach Google Drive. Check your internet connection and try again.",
-  server: "Google Drive returned a temporary error. Please try again shortly.",
-  unknown: "Google Drive returned an unexpected error.",
-};
-
-export class DriveError extends Error {
-  readonly kind: DriveErrorKind;
-  readonly status?: number;
-  readonly reason?: string;
-  constructor(kind: DriveErrorKind, options: { status?: number; reason?: string; detail?: string } = {}) {
-    super(options.detail ? `${MESSAGES[kind]} (${options.detail})` : MESSAGES[kind]);
-    this.name = "DriveError";
-    this.kind = kind;
-    this.status = options.status;
-    this.reason = options.reason;
-  }
-  get retryable(): boolean {
-    return this.kind === "rateLimited" || this.kind === "server" || this.kind === "network";
-  }
-  /** Message without technical detail, for visitors. */
-  get friendlyMessage(): string {
-    return MESSAGES[this.kind];
-  }
-}
-
-interface GoogleErrorBody {
-  error?: {
-    code?: number;
-    message?: string;
-    status?: string;
-    errors?: Array<{ reason?: string; message?: string }>;
-    details?: Array<{ reason?: string; "@type"?: string }>;
-  };
-}
-
-/**
- * Google's anti-abuse interstitial ("We're sorry... your computer or network
- * may be sending automated queries"). It is an HTML page, not an API error,
- * and is tied to the visitor's IP address rather than to the API key.
- */
-export function isGoogleBlockPage(text: string): boolean {
-  return /automated queries|unusual traffic|<title>\s*Sorry\.\.\.\s*<\/title>/i.test(text);
-}
-
-/** Maps an HTTP status and Google error payload (or raw HTML body) to a typed DriveError. */
-export function classifyDriveError(status: number, body: unknown, rawText = ""): DriveError {
-  if ((status === 403 || status === 429) && body == null && isGoogleBlockPage(rawText)) {
-    return new DriveError("networkBlocked", { status, reason: "automatedQueries" });
-  }
-  const err = (body as GoogleErrorBody | null)?.error;
-  const reasons = [
-    ...(err?.errors ?? []).map((e) => e.reason ?? ""),
-    ...(err?.details ?? []).map((d) => d.reason ?? ""),
-    err?.status ?? "",
-  ].filter(Boolean);
-  const message = err?.message ?? "";
-  const has = (...values: string[]) => reasons.some((r) => values.includes(r));
-  const detail = message || undefined;
-  const reason = reasons[0];
-
-  if (has("rateLimitExceeded", "userRateLimitExceeded", "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED", "dailyLimitExceeded", "quotaExceeded") || status === 429) {
-    return new DriveError("rateLimited", { status, reason, detail });
-  }
-  if (has("API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_SERVICE_BLOCKED") || /referer|referrer/i.test(message)) {
-    return new DriveError("refererBlocked", { status, reason, detail });
-  }
-  if (has("keyInvalid", "API_KEY_INVALID") || /api key not valid/i.test(message)) {
-    return new DriveError("invalidApiKey", { status, reason, detail });
-  }
-  if (has("accessNotConfigured", "SERVICE_DISABLED")) {
-    return new DriveError("apiDisabled", { status, reason, detail });
-  }
-  if (status === 404 || has("notFound")) return new DriveError("notFound", { status, reason, detail });
-  if (status === 401 || status === 403) return new DriveError("forbidden", { status, reason, detail });
-  if (status === 400 && has("invalid", "invalidParameter", "badRequest")) {
-    return new DriveError("invalidFolder", { status, reason, detail });
-  }
-  if (status >= 500 || has("backendError", "internalError")) return new DriveError("server", { status, reason, detail });
-  return new DriveError("unknown", { status, reason, detail });
-}
 
 export interface DriveFile {
   id: string;
@@ -144,6 +42,8 @@ export interface DriveFile {
     rotation?: number;
     time?: string;
   };
+  /** Requested in private mode only. */
+  capabilities?: { canDownload?: boolean };
 }
 
 export interface DriveFolder {
@@ -152,10 +52,14 @@ export interface DriveFolder {
   mimeType: string;
   modifiedTime?: string;
   resourceKey?: string;
+  trashed?: boolean;
 }
 
 export interface DriveClientOptions {
-  apiKey: string;
+  /** Authentication strategy. Defaults to `publicAuth(apiKey)`. */
+  auth?: DriveAuth;
+  /** Shorthand for `auth: publicAuth(apiKey)`. */
+  apiKey?: string;
   fetch?: typeof fetch;
   maxRetries?: number;
   baseDelayMs?: number;
@@ -165,16 +69,41 @@ export interface DriveClientOptions {
 
 const FILE_FIELDS =
   "id,name,mimeType,size,createdTime,modifiedTime,thumbnailLink,webContentLink,resourceKey,hasThumbnail,imageMediaMetadata(width,height,rotation,time)";
+const PRIVATE_FILE_FIELDS = `${FILE_FIELDS},capabilities(canDownload)`;
+
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
 
 export interface DriveClient {
-  readonly apiKey: string;
-  getFolder(ref: DriveFolderRef): Promise<DriveFolder>;
-  listFolder(ref: DriveFolderRef): Promise<DriveFile[]>;
-  fetchText(fileId: string, options?: { resourceKey?: string; folder?: DriveFolderRef }): Promise<string>;
+  readonly mode: DriveMode;
+  /** Identifies the credentials in use (changes when the private session changes). */
+  sessionKey(): string;
+  getFolder(ref: DriveFolderRef, options?: RequestOptions): Promise<DriveFolder>;
+  listFolder(ref: DriveFolderRef, options?: RequestOptions): Promise<DriveFile[]>;
+  fetchText(fileId: string, options?: RequestOptions & { resourceKey?: string; folder?: DriveFolderRef }): Promise<string>;
+  /**
+   * Downloads a file's content (`alt=media`) with the private session's
+   * credentials. Not available in public mode: mass anonymous downloads get
+   * visitors' networks blocked by Google.
+   */
+  downloadBlob(fileId: string, options?: RequestOptions & { resourceKey?: string; folder?: DriveFolderRef }): Promise<Blob>;
+}
+
+function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const list = signals.filter((s): s is AbortSignal => Boolean(s));
+  if (list.length <= 1) return list[0];
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(list);
+  const controller = new AbortController();
+  for (const s of list) {
+    if (s.aborted) controller.abort(s.reason);
+    else s.addEventListener("abort", () => controller.abort(s.reason), { once: true });
+  }
+  return controller.signal;
 }
 
 export function createDriveClient(options: DriveClientOptions): DriveClient {
-  const { apiKey } = options;
+  const auth = options.auth ?? publicAuth(options.apiKey ?? "");
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const maxRetries = options.maxRetries ?? 3;
   const baseDelay = options.baseDelayMs ?? 600;
@@ -182,21 +111,30 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
   const limiter: Limiter = createLimiter(options.maxConcurrent ?? 4);
   const inflight = new Map<string, Promise<unknown>>();
 
-  const resourceKeyHeader = (pairs: Array<[string, string | undefined]>) => {
+  const resourceKeyHeader = (pairs: Array<[string, string | undefined]>): Record<string, string> => {
     const value = pairs
-      .filter((p): p is [string, string] => Boolean(p[1]))
+      .filter((p): p is [string, string] => Boolean(p[0] && p[1]))
       .map(([id, key]) => `${id}/${key}`)
       .join(",");
-    return value ? { "X-Goog-Drive-Resource-Keys": value } : undefined;
+    return value ? { "X-Goog-Drive-Resource-Keys": value } : {};
   };
 
-  async function requestOnce(url: string, headers: Record<string, string> | undefined, as: "json" | "text") {
+  type As = "json" | "text" | "blob";
+
+  async function requestOnce(base: URL, extraHeaders: Record<string, string>, as: As, signal: AbortSignal | undefined, useLimiter: boolean) {
+    if (signal?.aborted) throw new DriveError("aborted");
+    // Credentials are added per attempt (a reconnect may have replaced the token).
+    const url = new URL(base);
+    const headers = { ...extraHeaders };
+    if (!isTrustedDriveUrl(url)) throw new DriveError("unknown", { detail: "Refusing to call a non-Drive URL." });
+    auth.authorize(url, headers);
+
     let response: Response;
     try {
-      response = await limiter.run(() =>
-        doFetch(url, { headers, cache: "no-store", referrerPolicy: "strict-origin-when-cross-origin" }),
-      );
+      const run = () => doFetch(url.toString(), { headers, signal, cache: "no-store", referrerPolicy: "strict-origin-when-cross-origin" });
+      response = await (useLimiter ? limiter.run(run) : run());
     } catch (error) {
+      if (signal?.aborted || (error as { name?: string })?.name === "AbortError") throw new DriveError("aborted");
       throw new DriveError("network", { detail: (error as Error)?.message });
     }
     if (!response.ok) {
@@ -208,55 +146,61 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
       } catch {
         /* non-JSON error bodies, e.g. Google's HTML block page */
       }
-      throw classifyDriveError(response.status, body, text);
+      const error = classifyDriveError(response.status, body, text, auth.mode);
+      if (error.kind === "unauthorized") auth.onUnauthorized?.();
+      throw error;
     }
-    return as === "json" ? response.json() : response.text();
+    return as === "json" ? response.json() : as === "text" ? response.text() : response.blob();
   }
 
-  async function request<T>(url: string, headers?: Record<string, string>, as: "json" | "text" = "json"): Promise<T> {
-    const key = `${as} ${url} ${JSON.stringify(headers ?? {})}`;
+  async function withRetries<T>(attemptOnce: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await attemptOnce();
+      } catch (error) {
+        const driveError = error instanceof DriveError ? error : new DriveError("unknown", { detail: String(error) });
+        if (!driveError.retryable || attempt >= maxRetries || signal?.aborted) throw driveError;
+        const delay = baseDelay * 2 ** attempt * (0.75 + Math.random() * 0.5);
+        await sleep(delay);
+        if (signal?.aborted) throw new DriveError("aborted");
+      }
+    }
+  }
+
+  /** Metadata/text requests: de-duplicated per session, session-cancellable. */
+  function request<T>(url: URL, headers: Record<string, string>, as: "json" | "text" = "json"): Promise<T> {
+    // The key never contains credentials; it is scoped to the session instead.
+    const key = `${auth.sessionKey()} ${as} ${url} ${JSON.stringify(headers)}`;
     const existing = inflight.get(key);
     if (existing) return existing as Promise<T>;
-    const promise = (async () => {
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          return (await requestOnce(url, headers, as)) as T;
-        } catch (error) {
-          const driveError = error instanceof DriveError ? error : new DriveError("unknown", { detail: String(error) });
-          if (!driveError.retryable || attempt >= maxRetries) throw driveError;
-          const delay = baseDelay * 2 ** attempt * (0.75 + Math.random() * 0.5);
-          await sleep(delay);
-        }
-      }
-    })().finally(() => inflight.delete(key));
+    const signal = auth.sessionSignal();
+    const promise = withRetries(() => requestOnce(url, headers, as, signal, true) as Promise<T>, signal).finally(() => inflight.delete(key));
     inflight.set(key, promise);
     return promise;
   }
 
-  const ensureKey = () => {
-    if (!apiKey) throw new DriveError("missingApiKey");
-  };
   const ensureId = (id: string) => {
     if (!isValidDriveId(id)) throw new DriveError("invalidFolder");
   };
 
+  const fileUrl = (id: string) => new URL(`${DRIVE_API}/files/${encodeURIComponent(id)}`);
+
   return {
-    apiKey,
+    mode: auth.mode,
+    sessionKey: () => auth.sessionKey(),
 
     async getFolder(ref) {
-      ensureKey();
       ensureId(ref.folderId);
-      const url = new URL(`${DRIVE_API}/files/${encodeURIComponent(ref.folderId)}`);
-      url.searchParams.set("fields", "id,name,mimeType,modifiedTime,resourceKey");
+      const url = fileUrl(ref.folderId);
+      url.searchParams.set("fields", "id,name,mimeType,modifiedTime,resourceKey,trashed");
       url.searchParams.set("supportsAllDrives", "true");
-      url.searchParams.set("key", apiKey);
-      const folder = await request<DriveFolder>(url.toString(), resourceKeyHeader([[ref.folderId, ref.resourceKey]]));
+      const folder = await request<DriveFolder>(url, resourceKeyHeader([[ref.folderId, ref.resourceKey]]));
       if (folder.mimeType !== FOLDER_MIME) throw new DriveError("notAFolder");
+      if (folder.trashed) throw new DriveError("trashed");
       return folder;
     },
 
     async listFolder(ref) {
-      ensureKey();
       ensureId(ref.folderId);
       const files: DriveFile[] = [];
       let pageToken: string | undefined;
@@ -264,16 +208,12 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
       do {
         const url = new URL(`${DRIVE_API}/files`);
         url.searchParams.set("q", `'${ref.folderId}' in parents and trashed = false`);
-        url.searchParams.set("fields", `nextPageToken,files(${FILE_FIELDS})`);
+        url.searchParams.set("fields", `nextPageToken,files(${auth.mode === "private" ? PRIVATE_FILE_FIELDS : FILE_FIELDS})`);
         url.searchParams.set("pageSize", "1000");
         url.searchParams.set("supportsAllDrives", "true");
         url.searchParams.set("includeItemsFromAllDrives", "true");
-        url.searchParams.set("key", apiKey);
         if (pageToken) url.searchParams.set("pageToken", pageToken);
-        const page = await request<{ files?: DriveFile[]; nextPageToken?: string }>(
-          url.toString(),
-          resourceKeyHeader([[ref.folderId, ref.resourceKey]]),
-        );
+        const page = await request<{ files?: DriveFile[]; nextPageToken?: string }>(url, resourceKeyHeader([[ref.folderId, ref.resourceKey]]));
         files.push(...(page.files ?? []));
         pageToken = page.nextPageToken;
         pages += 1;
@@ -282,17 +222,30 @@ export function createDriveClient(options: DriveClientOptions): DriveClient {
     },
 
     async fetchText(fileId, opts = {}) {
-      ensureKey();
       ensureId(fileId);
-      const url = new URL(`${DRIVE_API}/files/${encodeURIComponent(fileId)}`);
+      const url = fileUrl(fileId);
       url.searchParams.set("alt", "media");
       url.searchParams.set("supportsAllDrives", "true");
-      url.searchParams.set("key", apiKey);
       const headers = resourceKeyHeader([
         [fileId, opts.resourceKey],
         [opts.folder?.folderId ?? "", opts.folder?.resourceKey],
       ]);
-      return request<string>(url.toString(), headers, "text");
+      return request<string>(url, headers, "text");
+    },
+
+    async downloadBlob(fileId, opts = {}) {
+      if (auth.mode !== "private") throw new DriveError("unknown", { detail: "Original downloads are only used for private galleries." });
+      ensureId(fileId);
+      const url = fileUrl(fileId);
+      url.searchParams.set("alt", "media");
+      url.searchParams.set("supportsAllDrives", "true");
+      const headers = resourceKeyHeader([
+        [fileId, opts.resourceKey],
+        [opts.folder?.folderId ?? "", opts.folder?.resourceKey],
+      ]);
+      const signal = anySignal([opts.signal, auth.sessionSignal()]);
+      // Not routed through the metadata limiter: the image loader limits downloads itself.
+      return withRetries(() => requestOnce(url, headers, "blob", signal, false) as Promise<Blob>, signal);
     },
   };
 }

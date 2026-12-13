@@ -55,3 +55,24 @@ export function browserConfigCache(): ConfigCache {
   }
   return createConfigCache(storage);
 }
+
+const memoryStores = new Map<string, Map<string, CachedConfig>>();
+
+/**
+ * In-memory cache for private galleries: private config.json content never
+ * reaches persistent storage. Scoped to one Google session; older sessions'
+ * entries are dropped.
+ */
+export function memoryConfigCache(sessionKey: string): ConfigCache {
+  for (const key of [...memoryStores.keys()]) if (key !== sessionKey) memoryStores.delete(key);
+  let store = memoryStores.get(sessionKey);
+  if (!store) {
+    store = new Map();
+    memoryStores.set(sessionKey, store);
+  }
+  const map = store;
+  return {
+    get: (fileId) => map.get(fileId) ?? null,
+    set: (fileId, entry) => void map.set(fileId, entry),
+  };
+}

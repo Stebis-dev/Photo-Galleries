@@ -1,5 +1,14 @@
 import type { GalleryConfig } from "../config/types";
 import type { GallerySource } from "../drive/url";
+import type { PrivateImageLoader, PrivateImageRef } from "../images/loader";
+
+/** A photo in a private gallery: its content is downloaded with the visitor's Google token. */
+export interface PrivatePhoto {
+  ref: PrivateImageRef;
+  /** False when the owner disabled downloading for viewers (then it cannot be displayed). */
+  canDownload: boolean;
+  loader: PrivateImageLoader;
+}
 
 /** A displayable photograph, independent of where it is stored. */
 export interface GalleryPhoto {
@@ -25,6 +34,8 @@ export interface GalleryPhoto {
   sources(longestEdge: number): string[];
   /** URL that downloads the original file, or null when downloads are unavailable. */
   downloadUrl: string | null;
+  /** Set for private Drive galleries (authenticated loading, see images/loader). */
+  private?: PrivatePhoto;
 }
 
 export interface PhotoCredit {
@@ -49,4 +60,6 @@ export interface LoadedGallery {
   credits?: PhotoCredit[];
   /** Number of non-image files that were skipped. */
   skippedFiles: number;
+  /** Releases memory held for the gallery (private image blobs). */
+  dispose?: () => void;
 }

@@ -26,7 +26,11 @@ describe("drafts", () => {
     expect(saveDraft("drive:bbb", b, store, 2000)).toBe(true);
     store.setItem("unrelated", "x");
 
-    expect(loadDraft("drive:bbb", store)).toEqual({ config: b, savedAt: 2000, sourceKey: "drive:bbb" });
+    expect(loadDraft("drive:bbb", store)).toEqual({ config: b, savedAt: 2000, sourceKey: "drive:bbb", access: "public" });
+    saveDraft("drive:ccc", b, store, 3000, "private");
+    expect(loadDraft("drive:ccc", store)?.access).toBe("private");
+    expect(store.getItem("photo-galleries:draft:v1:drive:ccc")).not.toMatch(/token|Bearer|ya29/i);
+    clearDraft("drive:ccc", store);
     expect(listDrafts(store).map((d) => d.title)).toEqual(["B", "A"]);
 
     clearDraft("drive:aaa", store);

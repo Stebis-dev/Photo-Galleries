@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPageUrl, driveFolderUrl, parseDriveFolderInput, parseGallerySource, resolveSiteRoot, sourceKey } from "./url";
+import { buildPageUrl, driveFolderUrl, loadKey, parseAccess, parseDriveFolderInput, parseGallerySource, resolveSiteRoot, sourceKey, sourceToParams } from "./url";
 
 const ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123";
 
@@ -43,10 +43,11 @@ describe("parseDriveFolderInput", () => {
 
 describe("gallery URLs", () => {
   it("reads folder, resource key and demo parameters", () => {
-    expect(parseGallerySource(`?folder=${ID}`)).toEqual({ kind: "drive", folderId: ID });
-    expect(parseGallerySource(`?folder=${ID}&rk=0-key`)).toEqual({ kind: "drive", folderId: ID, resourceKey: "0-key" });
+    expect(parseGallerySource(`?folder=${ID}`)).toEqual({ kind: "drive", access: "public", folderId: ID });
+    expect(parseGallerySource(`?folder=${ID}&rk=0-key`)).toEqual({ kind: "drive", access: "public", folderId: ID, resourceKey: "0-key" });
     expect(parseGallerySource(`?folder=${encodeURIComponent(`https://drive.google.com/drive/folders/${ID}?resourcekey=0-x`)}`)).toEqual({
       kind: "drive",
+      access: "public",
       folderId: ID,
       resourceKey: "0-x",
     });
@@ -56,20 +57,48 @@ describe("gallery URLs", () => {
   });
 
   it("builds page URLs that respect the base path", () => {
-    expect(buildPageUrl("gallery", { kind: "drive", folderId: ID }, "https://me.github.io", "/photos/")).toBe(
+    expect(buildPageUrl("gallery", { kind: "drive", access: "public", folderId: ID }, "https://me.github.io", "/photos/")).toBe(
       `https://me.github.io/photos/gallery/?folder=${ID}`,
     );
     expect(buildPageUrl("editor", { kind: "demo", demoId: "coastal" }, "http://localhost:5173", "/")).toBe(
       "http://localhost:5173/editor/?demo=coastal",
     );
-    expect(buildPageUrl("gallery", { kind: "drive", folderId: ID, resourceKey: "0-k" }, "https://x.dev", "/a")).toBe(
+    expect(buildPageUrl("gallery", { kind: "drive", access: "public", folderId: ID, resourceKey: "0-k" }, "https://x.dev", "/a")).toBe(
       `https://x.dev/a/gallery/?folder=${ID}&rk=0-k`,
     );
   });
 
+  it("reads and writes the access mode without breaking existing links", () => {
+    expect(parseAccess("private")).toBe("private");
+    expect(parseAccess(" PRIVATE ")).toBe("private");
+    expect(parseAccess("public")).toBe("public");
+    expect(parseAccess(null)).toBe("public");
+    expect(parseAccess("admin")).toBe("public");
+    expect(parseGallerySource(`?folder=${ID}&access=private`)).toEqual({ kind: "drive", access: "private", folderId: ID });
+    expect(parseGallerySource(`?folder=${ID}&access=public`)).toEqual({ kind: "drive", access: "public", folderId: ID });
+
+    // Public links keep their exact historical form; private ones add one parameter.
+    expect(sourceToParams({ kind: "drive", access: "public", folderId: ID }).toString()).toBe(`folder=${ID}`);
+    expect(buildPageUrl("gallery", { kind: "drive", access: "private", folderId: ID, resourceKey: "0-k" }, "https://me.github.io", "/p/")).toBe(
+      `https://me.github.io/p/gallery/?folder=${ID}&rk=0-k&access=private`,
+    );
+  });
+
+  it("never puts credentials into generated links", () => {
+    const url = buildPageUrl("gallery", { kind: "drive", access: "private", folderId: ID }, "https://me.github.io", "/");
+    expect(url).not.toMatch(/token|key=|bearer|@/i);
+  });
+
+  it("keeps drafts per folder but loads per access mode", () => {
+    const pub = { kind: "drive" as const, access: "public" as const, folderId: ID };
+    const priv = { ...pub, access: "private" as const };
+    expect(sourceKey(pub)).toBe(sourceKey(priv));
+    expect(loadKey(pub)).not.toBe(loadKey(priv));
+  });
+
   it("builds Drive folder links and stable keys", () => {
     expect(driveFolderUrl({ folderId: ID, resourceKey: "0-k" })).toBe(`https://drive.google.com/drive/folders/${ID}?resourcekey=0-k`);
-    expect(sourceKey({ kind: "drive", folderId: ID })).toBe(`drive:${ID}`);
+    expect(sourceKey({ kind: "drive", access: "public", folderId: ID })).toBe(`drive:${ID}`);
     expect(sourceKey({ kind: "demo", demoId: "coastal" })).toBe("demo:coastal");
   });
 });
@@ -100,6 +129,6 @@ describe("resolveSiteRoot", () => {
 
   it("feeds buildPageUrl", () => {
     const root = resolveSiteRoot("https://me.github.io/photos/", "http://localhost:5173", "/");
-    expect(buildPageUrl("gallery", { kind: "drive", folderId: ID }, root.origin, root.base)).toBe(`https://me.github.io/photos/gallery/?folder=${ID}`);
+    expect(buildPageUrl("gallery", { kind: "drive", access: "public", folderId: ID }, root.origin, root.base)).toBe(`https://me.github.io/photos/gallery/?folder=${ID}`);
   });
 });

@@ -19,6 +19,8 @@ import {
   Type,
   Upload,
 } from "lucide-react";
+import { AccessModeField } from "./AccessModeField";
+import type { GalleryAccess } from "../drive/url";
 import { useState, type ReactNode } from "react";
 import { COVER_HEIGHT_DEFAULTS, LIMITS, THEME_PRESETS } from "../config/defaults";
 import { serializeConfig } from "../config/io";
@@ -93,6 +95,9 @@ export interface PublishActions {
   galleryUrl: string;
   /** The link points at this local dev server because VITE_SITE_URL is not set. */
   localOnlyLink: boolean;
+  linkAccess: GalleryAccess;
+  setLinkAccess: (access: GalleryAccess) => void;
+  privateAvailable: boolean;
   importFile: () => void;
 }
 
@@ -594,6 +599,11 @@ function PublishPanel({ editor, gallery, config, publish }: SidebarProps) {
             {!isDrive && <p className="mt-1 text-xs text-stone-500">Demo galleries are built in, so their configuration cannot be published.</p>}
           </Step>
           <Step n={3} title="Share the gallery link">
+            {isDrive && (
+              <div className="mt-2">
+                <AccessModeField value={publish.linkAccess} onChange={publish.setLinkAccess} privateAvailable={publish.privateAvailable} name="publish-access" />
+              </div>
+            )}
             <div className="mt-2 flex gap-2">
               <input readOnly value={publish.galleryUrl} aria-label="Gallery link" className="min-w-0 flex-1 rounded-md border border-stone-300 bg-stone-50 px-2 py-1.5 font-mono text-[11px] text-stone-700" onFocus={(e) => e.target.select()} />
               <Button onClick={publish.copyLink}>

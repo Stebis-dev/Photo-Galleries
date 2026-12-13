@@ -29,21 +29,46 @@ function screenEdge(): number {
   return bucketSize(Math.max(window.screen.width, window.screen.height) * dpr * 0.9) || SIZE_BUCKETS[SIZE_BUCKETS.length - 1];
 }
 
+/** Transparent pixel shown until a private photo has been downloaded. */
+const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+interface SlideData {
+  src: string;
+  msrc?: string;
+  width: number;
+  height: number;
+  alt: string;
+  title: string;
+  downloadUrl: string | null;
+  /** Filename for the download attribute (private blobs). */
+  downloadName?: string;
+}
+
 export async function openLightbox(options: LightboxOptions): Promise<void> {
   const { default: PhotoSwipe } = await import("photoswipe");
   const edge = screenEdge();
   const candidates = options.photos.map((photo) => photo.sources(edge));
   const attempts = options.photos.map(() => 0);
 
-  const dataSource = options.photos.map((photo, i) => ({
-    src: candidates[i][0],
-    msrc: photo.sources(400)[0],
-    width: photo.width,
-    height: photo.height,
-    alt: photo.title,
-    downloadUrl: photo.downloadUrl,
-    title: photo.title,
-  }));
+  // Private photos: reuse the original the tile already downloaded (same
+  // object URL, no second download); otherwise fetch it via the shared loader.
+  const controller = new AbortController();
+  const releases: Array<() => void> = [];
+  const requested = new Set<number>();
+
+  const dataSource: SlideData[] = options.photos.map((photo, i) => {
+    const cached = photo.private?.loader.peek(photo.private.ref.fileId) ?? null;
+    return {
+      src: cached ?? candidates[i][0] ?? BLANK,
+      msrc: photo.sources(400)[0],
+      width: photo.width,
+      height: photo.height,
+      alt: photo.title,
+      downloadUrl: photo.private ? (photo.private.canDownload ? cached : null) : photo.downloadUrl,
+      downloadName: photo.private ? photo.name : undefined,
+      title: photo.title,
+    };
+  });
 
   const style = document.documentElement.style;
   style.setProperty("--pg-pswp-bg", options.theme.background);
@@ -75,6 +100,33 @@ export async function openLightbox(options: LightboxOptions): Promise<void> {
     return el?.currentSrc || placeholder;
   });
 
+  const loadPrivate = (index: number) => {
+    const priv = options.photos[index]?.private;
+    if (!priv || !priv.canDownload || requested.has(index)) return;
+    requested.add(index);
+    priv.loader
+      .acquire(priv.ref, controller.signal)
+      .then((image) => {
+        if (controller.signal.aborted) return image.release();
+        releases.push(image.release);
+        const slide = dataSource[index];
+        const changed = slide.src !== image.url;
+        slide.src = image.url;
+        slide.downloadUrl = image.url;
+        if (changed) pswp.refreshSlideContent(index);
+        pswp.dispatch("change");
+      })
+      .catch(() => requested.delete(index)); // shown as the slide's error message
+  };
+  const loadAround = () => {
+    if (!options.photos.some((p) => p.private)) return;
+    const i = pswp.currIndex;
+    // The current photo and its direct neighbours (PhotoSwipe preloads the same range).
+    for (const index of [i, i + 1, i - 1]) if (index >= 0 && index < dataSource.length) loadPrivate(index);
+  };
+  pswp.on("change", loadAround);
+  pswp.on("afterInit", loadAround);
+
   // Fall back to the next URL candidate when a rendition fails (expired Drive link, etc.).
   pswp.on("loadError", (event) => {
     const index = event.content.index;
@@ -82,6 +134,8 @@ export async function openLightbox(options: LightboxOptions): Promise<void> {
       attempts[index] += 1;
       dataSource[index].src = candidates[index][attempts[index]];
       pswp.refreshSlideContent(index);
+    } else if (options.photos[index]?.private) {
+      loadPrivate(index);
     }
   });
 
@@ -97,13 +151,20 @@ export async function openLightbox(options: LightboxOptions): Promise<void> {
         html: DOWNLOAD_ICON,
         onInit: (el, instance) => {
           const link = el as HTMLAnchorElement;
-          link.setAttribute("target", "_blank");
           link.setAttribute("rel", "noopener noreferrer");
-          link.setAttribute("download", "");
           const update = () => {
-            const url = (instance.currSlide?.data as { downloadUrl?: string | null } | undefined)?.downloadUrl;
+            const data = instance.currSlide?.data as SlideData | undefined;
+            const url = data?.downloadUrl;
             if (url) {
               link.href = url;
+              // Private photos: save the blob already in memory under its filename.
+              if (url.startsWith("blob:")) {
+                link.removeAttribute("target");
+                link.setAttribute("download", data?.downloadName ?? "");
+              } else {
+                link.setAttribute("target", "_blank");
+                link.setAttribute("download", "");
+              }
               link.style.display = "";
             } else {
               link.removeAttribute("href");
@@ -148,6 +209,8 @@ export async function openLightbox(options: LightboxOptions): Promise<void> {
   });
 
   pswp.on("destroy", () => {
+    controller.abort();
+    for (const release of releases.splice(0)) release();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     options.onClose?.();
   });

@@ -1,0 +1,125 @@
+:root {
+  --ink: #1d1c1a;
+  --muted: #6b6862;
+  --line: rgba(29, 28, 26, 0.12);
+  --paper: #faf9f6;
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.legal {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 5rem;
+}
+.legal-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  font-size: 13px;
+}
+.legal-nav a {
+  color: var(--muted);
+  text-decoration: none;
+}
+.legal-nav a:hover,
+.legal-nav a[aria-current="page"] {
+  color: var(--ink);
+}
+.legal h1,
+.legal h2 {
+  font-family: "Cormorant Garamond Variable", Georgia, "Times New Roman", serif;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.legal h1 {
+  margin: 2.5rem 0 0.25rem;
+  font-size: clamp(2.2rem, 6vw, 3rem);
+}
+.legal h2 {
+  margin: 2.75rem 0 0.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  font-size: 1.65rem;
+}
+.legal h3 {
+  margin: 1.75rem 0 0.25rem;
+  font-size: 15px;
+  font-weight: 600;
+}
+.legal-updated {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.legal-summary {
+  margin: 2rem 0;
+  padding: 1.1rem 1.35rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+.legal-summary p {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+}
+.legal-summary ul {
+  margin: 0;
+}
+.legal ul,
+.legal ol {
+  padding-left: 1.3rem;
+}
+.legal li {
+  margin: 0.2rem 0;
+}
+.legal a {
+  color: inherit;
+  text-underline-offset: 2px;
+}
+.legal code {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.legal-toc {
+  columns: 2 15rem;
+  font-size: 14px;
+}
+.legal table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.legal th,
+.legal td {
+  padding: 0.55rem 0.5rem 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.legal th {
+  font-weight: 600;
+}
+.legal-table {
+  overflow-x: auto;
+}
+.legal footer {
+  margin-top: 4rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
