@@ -15,17 +15,20 @@ function normaliseBase(value: string | undefined): string {
 
 /**
  * Adds a Content-Security-Policy to production pages (GitHub Pages cannot send
- * headers). Only Google's Drive endpoints and HTTPS images are allowed, which
- * also guarantees that no analytics or third-party scripts can run.
+ * headers). Allowed: Google's Drive API, HTTPS/blob images, and the official
+ * Google Identity Services sign-in (accounts.google.com/gsi, documented CSP),
+ * which is only loaded for private galleries. No analytics or other
+ * third-party scripts can run.
  */
 function contentSecurityPolicy(): Plugin {
   const policy = [
     "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self' https://accounts.google.com/gsi/client",
+    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
     "img-src 'self' https: data: blob:",
     "font-src 'self'",
-    "connect-src 'self' https://www.googleapis.com",
+    "connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/",
+    "frame-src https://accounts.google.com/gsi/",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -38,12 +41,9 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const page = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-  // The editor is a local tool by default: `npm run dev` always serves it,
-  // production builds only include it with VITE_PUBLIC_EDITOR=true.
-  const includeEditor = command === "serve" || env.VITE_PUBLIC_EDITOR === "true";
 
   return {
     base: normaliseBase(env.VITE_BASE_PATH),
@@ -57,8 +57,10 @@ export default defineConfig(({ command, mode }) => {
         input: {
           home: page("./index.html"),
           gallery: page("./gallery/index.html"),
-          ...(includeEditor ? { editor: page("./editor/index.html") } : {}),
+          editor: page("./editor/index.html"),
           notFound: page("./404.html"),
+          privacy: page("./privacy/index.html"),
+          terms: page("./terms/index.html"),
         },
       },
     },

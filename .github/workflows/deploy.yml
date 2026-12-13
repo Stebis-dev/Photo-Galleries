@@ -40,9 +40,10 @@ jobs:
           # A browser key restricted to your site's referrer. It is public in the
           # built JavaScript either way; storing it as a secret keeps it out of the repo.
           VITE_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          # The editor is left out of the deployed site unless the repository
-          # variable PUBLIC_EDITOR is set to "true" (Settings → Variables).
-          VITE_PUBLIC_EDITOR: ${{ vars.PUBLIC_EDITOR }}
+          # Google OAuth web client ID for private galleries (public, not a secret):
+          # repository variable GOOGLE_OAUTH_CLIENT_ID (Settings → Variables).
+          # Optional: without it, private galleries show "not available".
+          VITE_GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -8,6 +8,9 @@ import {
   HardDrive,
   Link2,
   LoaderCircle,
+  Lock,
+  LogIn,
+  UserRoundCog,
   Redo2,
   Undo2,
   Upload,
@@ -17,9 +20,13 @@ import { ConfigImportError, parseConfigText, serializeConfig } from "../config/i
 import type { CoverFraming, Device } from "../config/types";
 import { roundFraming } from "../cover/framing";
 import { DEMO_GALLERIES } from "../demo/data";
-import { buildPageUrl, parseDriveFolderInput, parseGallerySource, sourceToParams, type GallerySource } from "../drive/url";
+import { isPrivateAccessConfigured } from "../auth/google";
+import { buildPageUrl, driveFolderUrl, parseDriveFolderInput, parseGallerySource, sourceToParams, type GalleryAccess, type GallerySource } from "../drive/url";
+import { AccountMenu } from "../gallery/AccountMenu";
+import { ReconnectBar } from "../pages/PrivateGate";
 import { shareSiteRoot } from "../lib/site";
 import { hasDriveApiKey } from "../sources/load";
+import { AccessModeField } from "./AccessModeField";
 import { Button, Segmented } from "./controls/ui";
 import { copyText, downloadConfigFile, readFileAsText } from "./browser";
 import { listDrafts, type DraftSummary } from "./drafts";
@@ -28,6 +35,14 @@ import { DEVICE_OPTIONS, Sidebar, type SidebarTab } from "./Sidebar";
 import { useEditor } from "./useEditor";
 
 const base = import.meta.env.BASE_URL;
+
+/** Theme variables for gallery-styled widgets (account menu, reconnect bar) inside the editor UI. */
+const EDITOR_GALLERY_VARS = {
+  "--g-bg": "#ffffff",
+  "--g-text": "#1c1917",
+  "--g-line": "#e7e5e4",
+  "--g-muted": "#78716c",
+} as React.CSSProperties;
 
 function isLocalHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname.endsWith(".localhost");
@@ -98,7 +113,14 @@ export function EditorPage() {
   // Shareable links point at the public site (VITE_SITE_URL) even when the
   // editor runs on localhost.
   const siteRoot = useMemo(() => shareSiteRoot(), []);
-  const galleryUrl = source ? buildPageUrl("gallery", source, siteRoot.origin, siteRoot.base) : "";
+  // The shared link's access mode. Changing it only changes the link, so a
+  // private link can be made without signing in (the editor keeps loading
+  // the folder the way it was opened).
+  const [linkAccess, setLinkAccess] = useState<GalleryAccess>(source?.kind === "drive" ? source.access : "public");
+  useEffect(() => setLinkAccess(source?.kind === "drive" ? source.access : "public"), [source]);
+  const linkSource: GallerySource | null = source?.kind === "drive" ? { ...source, access: linkAccess } : source;
+  const galleryUrl = linkSource ? buildPageUrl("gallery", linkSource, siteRoot.origin, siteRoot.base) : "";
+  const isPrivate = galleryState.access === "private";
   const localOnlyLink = !siteRoot.configured && isLocalHost(window.location.hostname);
 
   const onFramingChange = useCallback(
@@ -122,6 +144,9 @@ export function EditorPage() {
     () => ({
       galleryUrl,
       localOnlyLink,
+      linkAccess,
+      setLinkAccess,
+      privateAvailable: isPrivateAccessConfigured(),
       exportFile: () => {
         if (!config) return;
         downloadConfigFile(config);
@@ -138,7 +163,7 @@ export function EditorPage() {
       },
       importFile: () => fileInput.current?.click(),
     }),
-    [config, galleryUrl, localOnlyLink, toast],
+    [config, galleryUrl, localOnlyLink, linkAccess, toast],
   );
 
   const onImport = async (file: File | undefined) => {
@@ -192,7 +217,7 @@ export function EditorPage() {
               <Button variant="ghost" onClick={publish.importFile} title="Import a config.json file">
                 <Upload size={15} aria-hidden /> <span className="hidden lg:inline">Import</span>
               </Button>
-              <Button variant="ghost" onClick={publish.copyLink} title="Copy the public gallery link">
+              <Button variant="ghost" onClick={publish.copyLink} title={`Copy the ${linkAccess} gallery link`}>
                 <Link2 size={15} aria-hidden /> <span className="hidden lg:inline">Copy link</span>
               </Button>
               <a
@@ -210,15 +235,58 @@ export function EditorPage() {
             </div>
           </>
         )}
+        {isPrivate && galleryState.auth.status !== "unauthenticated" && galleryState.auth.status !== "unconfigured" && (
+          <div style={EDITOR_GALLERY_VARS}>
+            <AccountMenu auth={galleryState.auth} compact />
+          </div>
+        )}
         <input ref={fileInput} type="file" accept="application/json,.json" className="hidden" onChange={(e) => void onImport(e.target.files?.[0])} />
       </header>
 
-      {galleryState.status === "error" && (
-        <CenteredMessage title="This folder could not be loaded" icon={<CircleAlert className="text-red-600" size={28} aria-hidden />}>
-          <p>{galleryState.error.message}</p>
+      {galleryState.needsAuth && (
+        <CenteredMessage
+          title={galleryState.auth.status === "expired" ? "Reconnect to continue" : "Connect to preview this private folder"}
+          icon={<Lock className="text-stone-500" size={28} aria-hidden />}
+        >
+          <p>
+            The folder is opened with your own Google account (read-only), so the preview shows exactly what you can see in Drive. You don't need
+            to connect just to create a link: choose Private in <em>Publish</em> or on the start screen.
+          </p>
+          {galleryState.auth.error && (
+            <p role="alert" className="mt-3 text-red-700">
+              {galleryState.auth.error.message}
+            </p>
+          )}
           <div className="mt-5 flex justify-center gap-2">
+            <Button variant="primary" disabled={galleryState.auth.status === "authorizing"} onClick={() => void galleryState.auth.auth.requestAccessToken()}>
+              <LogIn size={15} aria-hidden /> {galleryState.auth.status === "authorizing" ? "Waiting for Google…" : "Connect with Google"}
+            </Button>
+            <Button onClick={() => openSource(null)}>Choose another folder</Button>
+          </div>
+        </CenteredMessage>
+      )}
+
+      {galleryState.status === "error" && !galleryState.needsAuth && (
+        <CenteredMessage title="This folder could not be loaded" icon={<CircleAlert className="text-red-600" size={28} aria-hidden />}>
+          <p>{galleryState.error.friendlyMessage}</p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {galleryState.error.kind === "accessDenied" && (
+              <Button variant="primary" onClick={() => void galleryState.auth.auth.switchAccount()}>
+                <UserRoundCog size={15} aria-hidden /> Switch Google account
+              </Button>
+            )}
             <Button onClick={editor.reload}>Try again</Button>
-            <Button variant="primary" onClick={() => openSource(null)}>
+            {source.kind === "drive" && (
+              <a
+                href={driveFolderUrl(source)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-stone-300 bg-white px-3 py-1.5 text-[13px] font-medium text-stone-800 hover:bg-stone-50"
+              >
+                <ExternalLink size={13} aria-hidden /> Open in Google Drive
+              </a>
+            )}
+            <Button variant={galleryState.error.kind === "accessDenied" ? "secondary" : "primary"} onClick={() => openSource(null)}>
               Choose another folder
             </Button>
           </div>
@@ -283,10 +351,17 @@ export function EditorPage() {
                 onFramingChange={onFramingChange}
                 onFramingCommit={onFramingCommit}
                 scrollToTopSignal={scrollSignal}
+                imageEpoch={galleryState.authEpoch}
               />
             </main>
           </div>
         </>
+      )}
+
+      {isPrivate && gallery && (
+        <div style={EDITOR_GALLERY_VARS}>
+          <ReconnectBar auth={galleryState.auth} />
+        </div>
       )}
 
       <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(380px,calc(100vw-2rem))] flex-col gap-2" aria-live="polite">
@@ -385,24 +460,38 @@ function CenteredMessage({ title, icon, children }: { title: string; icon: React
 
 function StartScreen({ onOpen }: { onOpen: (source: GallerySource) => void }) {
   const [value, setValue] = useState("");
+  const [access, setAccess] = useState<GalleryAccess>("public");
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
   const drafts = useMemo<DraftSummary[]>(() => listDrafts(), []);
   const apiKey = hasDriveApiKey();
+  const privateAvailable = isPrivateAccessConfigured();
+
+  const parse = () => {
+    const ref = parseDriveFolderInput(value);
+    if (!ref) setError("That doesn't look like a Google Drive folder link. It should contain /folders/ followed by an ID.");
+    return ref;
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const ref = parseDriveFolderInput(value);
-    if (!ref) {
-      setError("That doesn't look like a Google Drive folder link. It should contain /folders/ followed by an ID.");
-      return;
-    }
-    onOpen({ kind: "drive", ...ref });
+    const ref = parse();
+    if (ref) onOpen({ kind: "drive", access, ...ref });
   };
 
-  const openDraft = (key: string) => {
-    const [kind, id] = key.split(/:(.*)/s);
+  // Making a link needs no sign-in: only previewing a private folder does.
+  const copyLinkOnly = async () => {
+    const ref = parse();
+    if (!ref) return;
+    const root = shareSiteRoot();
+    const url = buildPageUrl("gallery", { kind: "drive", access, ...ref }, root.origin, root.base);
+    setCopied((await copyText(url)) ? url : null);
+  };
+
+  const openDraft = (draft: DraftSummary) => {
+    const [kind, id] = draft.sourceKey.split(/:(.*)/s);
     if (kind === "demo") onOpen({ kind: "demo", demoId: id });
-    else if (kind === "drive") onOpen({ kind: "drive", folderId: id });
+    else if (kind === "drive") onOpen({ kind: "drive", access: draft.access, folderId: id });
   };
 
   return (
@@ -421,7 +510,14 @@ function StartScreen({ onOpen }: { onOpen: (source: GallerySource) => void }) {
           <label htmlFor="drive-link" className="flex items-center gap-2 text-sm font-semibold">
             <HardDrive size={16} aria-hidden /> Google Drive folder
           </label>
-          <p className="mt-1 text-xs text-stone-500">The folder must be shared as “Anyone with the link · Viewer”.</p>
+          <p className="mt-1 text-xs text-stone-500">
+            {access === "public"
+              ? "The folder must be shared as “Anyone with the link · Viewer”."
+              : "You will connect your Google account to preview the folder. Visitors connect theirs."}
+          </p>
+          <div className="mt-3">
+            <AccessModeField value={access} onChange={setAccess} privateAvailable={privateAvailable} />
+          </div>
           <div className="mt-3 flex flex-col gap-2 sm:flex-row">
             <input
               id="drive-link"
@@ -436,15 +532,26 @@ function StartScreen({ onOpen }: { onOpen: (source: GallerySource) => void }) {
               className="min-w-0 flex-1 rounded-md border border-stone-300 px-3 py-2 text-sm outline-none focus:border-stone-500 focus:ring-2 focus:ring-stone-900/10"
             />
             <Button type="submit" variant="primary" className="py-2">
-              <FolderOpen size={15} aria-hidden /> Load photos
+              <FolderOpen size={15} aria-hidden /> {access === "private" ? "Connect & design" : "Load photos"}
             </Button>
           </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-stone-500">
+            <button type="button" onClick={() => void copyLinkOnly()} className="inline-flex items-center gap-1 font-medium text-stone-800 underline underline-offset-2">
+              <Link2 size={12} aria-hidden /> Just copy the {access} gallery link
+            </button>
+            <span>— no design, uses defaults or an existing config.json.</span>
+          </div>
+          {copied && (
+            <p className="mt-2 break-all rounded-md bg-emerald-50 p-2 font-mono text-[11px] text-emerald-900" role="status">
+              Copied: {copied}
+            </p>
+          )}
           {error && (
             <p id="drive-link-error" role="alert" className="mt-2 text-xs text-red-700">
               {error}
             </p>
           )}
-          {!apiKey && (
+          {!apiKey && access === "public" && (
             <p className="mt-3 flex gap-2 rounded-md bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
               <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden />
               <span>
@@ -461,9 +568,12 @@ function StartScreen({ onOpen }: { onOpen: (source: GallerySource) => void }) {
             <ul className="mt-2 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
               {drafts.map((d) => (
                 <li key={d.sourceKey}>
-                  <button type="button" onClick={() => openDraft(d.sourceKey)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-stone-50">
+                  <button type="button" onClick={() => openDraft(d)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-stone-50">
                     <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium">{d.title}</span>
+                      <span className="flex items-center gap-1.5 truncate text-sm font-medium">
+                        {d.access === "private" && <Lock size={12} className="shrink-0 text-stone-500" aria-label="Private" />}
+                        {d.title}
+                      </span>
                       <span className="block truncate font-mono text-[11px] text-stone-500">{d.sourceKey}</span>
                     </span>
                     <span className="shrink-0 text-xs text-stone-500">{formatRelative(d.savedAt)}</span>
@@ -501,7 +611,16 @@ function StartScreen({ onOpen }: { onOpen: (source: GallerySource) => void }) {
         </section>
 
         <p className="mt-10 flex items-center gap-2 text-xs text-stone-500">
-          <CloudCheck size={14} aria-hidden /> No sign-in, no uploads, no tracking. Your API key is never written into config files.
+          <CloudCheck size={14} aria-hidden /> No uploads, no tracking. Public folders need no sign-in; private ones use read-only Google access that is
+          forgotten when you close the page. Keys and tokens are never written into config files.
+        </p>
+        <p className="mt-2 flex gap-4 text-xs text-stone-500">
+          <a href={`${base}privacy/`} className="hover:text-stone-900">
+            Privacy Policy
+          </a>
+          <a href={`${base}terms/`} className="hover:text-stone-900">
+            Terms of Service
+          </a>
         </p>
       </div>
     </div>

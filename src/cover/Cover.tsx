@@ -192,7 +192,17 @@ export function CoverFrame({ photo, framing, device, config, editing, style, chi
       aria-label={active ? "Cover image. Drag or use arrow keys to reposition; scroll, pinch or press plus and minus to zoom." : undefined}
     >
       {/* Tiny blurred preview while the full rendition loads (progressive loading). */}
-      {!loaded && <img src={photo.sources(64)[0]} alt="" aria-hidden className="pg-cover-img pg-cover-blur" style={imgStyle} draggable={false} />}
+      {!loaded && photo.sources(64)[0] && (
+        <img
+          src={photo.sources(64)[0]}
+          alt=""
+          aria-hidden
+          className="pg-cover-img pg-cover-blur"
+          style={imgStyle}
+          draggable={false}
+          onError={(event) => (event.currentTarget.style.visibility = "hidden")}
+        />
+      )}
       <SmartImage
         key={photo.id}
         photo={photo}

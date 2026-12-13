@@ -2,7 +2,8 @@ import { createDefaultConfig } from "../config/defaults";
 import { CONFIG_FILENAME, parseConfigText } from "../config/io";
 import type { GalleryConfig } from "../config/types";
 import { createDriveClient, DriveError, type DriveClient, type DriveFile } from "../drive/api";
-import { browserConfigCache, type ConfigCache } from "./configCache";
+import { createPrivateImageLoader, type PrivateImageLoader } from "../images/loader";
+import { browserConfigCache, memoryConfigCache, type ConfigCache } from "./configCache";
 import { driveFolderUrl, type DriveFolderRef } from "../drive/url";
 import { normaliseTimestamp, prettifyName, sortPhotos, stripExtension } from "./photos";
 import type { GalleryPhoto, LoadedGallery } from "./types";
@@ -37,7 +38,16 @@ export function resizeThumbnailLink(link: string, longestEdge: number): string {
   return link;
 }
 
-export function driveFileToPhoto(file: DriveFile): GalleryPhoto {
+export interface PrivatePhotoContext {
+  loader: PrivateImageLoader;
+}
+
+/**
+ * Maps a Drive file to a photo. Public photos use thumbnail URLs only.
+ * Private photos use their (documented) thumbnailLink while the session's
+ * probe says it displays, otherwise an authenticated download via `loader`.
+ */
+export function driveFileToPhoto(file: DriveFile, privateContext?: PrivatePhotoContext): GalleryPhoto {
   const meta = file.imageMediaMetadata ?? {};
   let width = meta.width ?? 0;
   let height = meta.height ?? 0;
@@ -57,12 +67,26 @@ export function driveFileToPhoto(file: DriveFile): GalleryPhoto {
     modifiedTime: file.modifiedTime,
     takenTime: normaliseTimestamp(meta.time),
     sources(longestEdge) {
+      if (privateContext) {
+        // No undocumented endpoints and no tokens in URLs for private files.
+        if (!file.thumbnailLink || privateContext.loader.thumbnails === "fails") return [];
+        return [resizeThumbnailLink(file.thumbnailLink, longestEdge)];
+      }
       const urls: string[] = [];
       if (file.thumbnailLink) urls.push(resizeThumbnailLink(file.thumbnailLink, longestEdge));
       urls.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=s${longestEdge}${rk}`);
       return urls;
     },
-    downloadUrl: file.webContentLink ?? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(file.id)}${rk}`,
+    downloadUrl: privateContext
+      ? null // the lightbox saves the already-downloaded blob instead
+      : (file.webContentLink ?? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(file.id)}${rk}`),
+    private: privateContext
+      ? {
+          ref: { fileId: file.id, resourceKey: file.resourceKey },
+          canDownload: file.capabilities?.canDownload !== false,
+          loader: privateContext.loader,
+        }
+      : undefined,
   };
 }
 
@@ -102,17 +126,32 @@ async function readConfigText(
   }
 }
 
-export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient, cache: ConfigCache = browserConfigCache()): Promise<LoadedGallery> {
-  const [folder, files] = await Promise.all([client.getFolder(ref), client.listFolder(ref)]);
+export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient, cache?: ConfigCache): Promise<LoadedGallery> {
+  const isPrivate = client.mode === "private";
+  let folder: Awaited<ReturnType<DriveClient["getFolder"]>>;
+  let files: DriveFile[];
+  if (isPrivate) {
+    // Verify access to the folder (exists, is a folder, not trashed) before listing it.
+    folder = await client.getFolder(ref);
+    files = await client.listFolder(ref);
+  } else {
+    [folder, files] = await Promise.all([client.getFolder(ref), client.listFolder(ref)]);
+  }
+  const configCache = cache ?? (isPrivate ? memoryConfigCache(client.sessionKey()) : browserConfigCache());
 
+  const loader = isPrivate
+    ? createPrivateImageLoader({
+        download: (image, signal) => client.downloadBlob(image.fileId, { resourceKey: image.resourceKey, folder: ref, signal }),
+      })
+    : null;
   const imageFiles = files.filter(isDisplayableImage);
-  const photos = imageFiles.map((f) => driveFileToPhoto(f));
+  const photos = imageFiles.map((f) => driveFileToPhoto(f, loader ? { loader } : undefined));
   const configFile = findConfigFile(files);
 
   let publishedConfig: GalleryConfig | null = null;
   const configWarnings: string[] = [];
   if (configFile) {
-    const text = await readConfigText(configFile, ref, client, cache, configWarnings);
+    const text = await readConfigText(configFile, ref, client, configCache, configWarnings);
     if (text != null) {
       try {
         const parsed = parseConfigText(text);
@@ -130,7 +169,7 @@ export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient,
   });
 
   return {
-    source: { kind: "drive", ...ref },
+    source: { kind: "drive", access: client.mode, ...ref },
     folderName: folder.name,
     photos,
     publishedConfig,
@@ -138,6 +177,7 @@ export async function loadDriveGallery(ref: DriveFolderRef, client: DriveClient,
     config: publishedConfig ?? defaults,
     folderUrl: driveFolderUrl(ref),
     skippedFiles: files.length - imageFiles.length - (configFile ? 1 : 0),
+    dispose: loader ? () => loader.dispose() : undefined,
   };
 }
 

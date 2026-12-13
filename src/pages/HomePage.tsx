@@ -2,7 +2,6 @@ import { ArrowRight, FolderOpen, PenLine } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { DEMO_GALLERIES } from "../demo/data";
 import { buildPageUrl, parseDriveFolderInput } from "../drive/url";
-import { EDITOR_ENABLED } from "../lib/site";
 import { hasDriveApiKey } from "../sources/load";
 
 const base = import.meta.env.BASE_URL;
@@ -20,18 +19,16 @@ export function HomePage() {
       setError("Paste a Google Drive folder link or folder ID.");
       return;
     }
-    window.location.href = buildPageUrl("gallery", { kind: "drive", ...ref }, origin, base);
+    window.location.href = buildPageUrl("gallery", { kind: "drive", access: "public", ...ref }, origin, base);
   };
 
   return (
     <div className="min-h-svh bg-paper text-ink">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
         <span className="font-serif text-2xl">Photo Galleries</span>
-        {EDITOR_ENABLED && (
-          <a href={`${base}editor/`} className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-ink/70 no-underline hover:text-ink">
-            <PenLine size={14} aria-hidden /> Editor
-          </a>
-        )}
+        <a href={`${base}editor/`} className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-ink/70 no-underline hover:text-ink">
+          <PenLine size={14} aria-hidden /> Editor
+        </a>
       </header>
 
       <main className="mx-auto max-w-6xl px-6">
@@ -40,14 +37,8 @@ export function HomePage() {
             Beautiful galleries from a Google Drive folder.
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[15px] leading-relaxed text-ink/65">
-            {EDITOR_ENABLED ? (
-              <>
-                Upload photos to Drive, design the gallery visually, drop a <code className="text-[13px]">config.json</code> into the
-                folder and share one link. No server, no database, no subscription.
-              </>
-            ) : (
-              <>Open a gallery from its link, or paste a shared Google Drive folder below. No sign-in needed.</>
-            )}
+            Upload photos to Drive, design the gallery visually, drop a <code className="text-[13px]">config.json</code> into the folder
+            and share one link — publicly, or privately with chosen Google accounts. No server, no database, no subscription.
           </p>
 
           <form onSubmit={open} className="mx-auto mt-10 flex max-w-xl flex-col gap-3 sm:flex-row">
@@ -80,13 +71,11 @@ export function HomePage() {
               No Google Drive API key is configured for this deployment yet, so only the demo galleries below can be opened.
             </p>
           )}
-          {EDITOR_ENABLED && (
-            <p className="mt-6 text-sm">
-              <a href={`${base}editor/`} className="inline-flex items-center gap-1.5 text-ink underline decoration-ink/30 underline-offset-4 hover:decoration-ink">
-                Create or edit a gallery <ArrowRight size={14} aria-hidden />
-              </a>
-            </p>
-          )}
+          <p className="mt-6 text-sm">
+            <a href={`${base}editor/`} className="inline-flex items-center gap-1.5 text-ink underline decoration-ink/30 underline-offset-4 hover:decoration-ink">
+              Create or edit a gallery <ArrowRight size={14} aria-hidden />
+            </a>
+          </p>
         </section>
 
         <section className="pb-24" aria-labelledby="demos">
@@ -110,11 +99,9 @@ export function HomePage() {
                     <h3 className="mt-4 font-serif text-2xl font-normal">{demo.title}</h3>
                     <p className="mt-1 text-xs text-ink/55">{demo.blurb}</p>
                   </a>
-                  {EDITOR_ENABLED && (
-                    <a href={`${base}editor/?demo=${demo.id}`} className="mt-2 inline-block text-xs text-ink/70 underline decoration-ink/25 underline-offset-4 hover:text-ink">
-                      Open in editor
-                    </a>
-                  )}
+                  <a href={`${base}editor/?demo=${demo.id}`} className="mt-2 inline-block text-xs text-ink/70 underline decoration-ink/25 underline-offset-4 hover:text-ink">
+                    Open in editor
+                  </a>
                 </li>
               );
             })}
@@ -123,8 +110,21 @@ export function HomePage() {
       </main>
 
       <footer className="border-t border-ink/10 py-10 text-center text-xs leading-relaxed text-ink/50">
-        <p>Link-based sharing, not private storage: anyone with a gallery link can see its photos.</p>
+        <p className="mx-auto mb-3 max-w-2xl">
+          <strong className="font-medium text-ink/70">Your Google data.</strong> Private galleries ask Google for read-only access to Google Drive,
+          used only to show you the photos of a folder that was shared with you. It all happens in your browser: nothing is stored, and nothing is sent
+          to us or anyone else.
+        </p>
+        <p>Public galleries: anyone with the link can see the photos. Private galleries: only Google accounts the folder is shared with.</p>
         <p>Open source · MIT License · No analytics or tracking.</p>
+        <p className="mt-3 flex justify-center gap-4">
+          <a href={`${base}privacy/`} className="text-ink/60 hover:text-ink">
+            Privacy Policy
+          </a>
+          <a href={`${base}terms/`} className="text-ink/60 hover:text-ink">
+            Terms of Service
+          </a>
+        </p>
       </footer>
     </div>
   );

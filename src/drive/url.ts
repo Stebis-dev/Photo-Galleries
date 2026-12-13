@@ -8,7 +8,21 @@ export interface DriveFolderRef {
   resourceKey?: string;
 }
 
-export type GallerySource = ({ kind: "drive" } & DriveFolderRef) | { kind: "demo"; demoId: string };
+/**
+ * How a Drive gallery is read. This selects the authentication strategy only;
+ * it never changes the folder's actual sharing settings in Google Drive.
+ * - public: anonymous requests with the site's API key ("Anyone with the link" folders);
+ * - private: requests with the visitor's own Google account (OAuth).
+ */
+export type GalleryAccess = "public" | "private";
+
+export type DriveGallerySource = { kind: "drive"; access: GalleryAccess } & DriveFolderRef;
+export type GallerySource = DriveGallerySource | { kind: "demo"; demoId: string };
+
+/** `?access=private` selects private mode; anything else (or nothing) is public. */
+export function parseAccess(value: string | null | undefined): GalleryAccess {
+  return value?.trim().toLowerCase() === "private" ? "private" : "public";
+}
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{10,100}$/;
 const RESOURCE_KEY_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
@@ -56,7 +70,7 @@ export function driveFolderUrl(ref: DriveFolderRef): string {
   return url.toString();
 }
 
-/** Reads `?folder=…&rk=…` or `?demo=…` from a page URL. */
+/** Reads `?folder=…&rk=…&access=…` or `?demo=…` from a page URL. */
 export function parseGallerySource(search: string | URLSearchParams): GallerySource | null {
   const params = typeof search === "string" ? new URLSearchParams(search) : search;
   const demo = params.get("demo");
@@ -66,7 +80,8 @@ export function parseGallerySource(search: string | URLSearchParams): GallerySou
   if (!ref) return null;
   const rk = params.get("rk") ?? params.get("resourcekey");
   const resourceKey = ref.resourceKey ?? (rk && RESOURCE_KEY_PATTERN.test(rk) ? rk : undefined);
-  return resourceKey ? { kind: "drive", folderId: ref.folderId, resourceKey } : { kind: "drive", folderId: ref.folderId };
+  const access = parseAccess(params.get("access"));
+  return resourceKey ? { kind: "drive", access, folderId: ref.folderId, resourceKey } : { kind: "drive", access, folderId: ref.folderId };
 }
 
 export function sourceToParams(source: GallerySource): URLSearchParams {
@@ -76,13 +91,24 @@ export function sourceToParams(source: GallerySource): URLSearchParams {
   } else {
     params.set("folder", source.folderId);
     if (source.resourceKey) params.set("rk", source.resourceKey);
+    // Public stays implicit so existing links keep their exact form.
+    if (source.access === "private") params.set("access", "private");
   }
   return params;
 }
 
-/** Stable key used for local drafts and caches. */
+/**
+ * Stable key of the gallery's folder, used for editor drafts. The access mode
+ * is deliberately not part of it: switching a gallery between public and
+ * private keeps the same design.
+ */
 export function sourceKey(source: GallerySource): string {
   return source.kind === "demo" ? `demo:${source.demoId}` : `drive:${source.folderId}`;
+}
+
+/** Key that also distinguishes the access mode (loading, caches). */
+export function loadKey(source: GallerySource): string {
+  return source.kind === "drive" && source.access === "private" ? `${sourceKey(source)}:private` : sourceKey(source);
 }
 
 /**

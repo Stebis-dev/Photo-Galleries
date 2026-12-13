@@ -1,6 +1,7 @@
 import { serializeConfig } from "../config/io";
 import type { GalleryConfig } from "../config/types";
 import { parseConfig } from "../config/validate";
+import type { GalleryAccess } from "../drive/url";
 
 /**
  * Local draft persistence. Unfinished editor work is kept in localStorage,
@@ -12,12 +13,15 @@ export interface StoredDraft {
   config: GalleryConfig;
   savedAt: number;
   sourceKey: string;
+  /** How the folder was opened (so the draft list reopens private folders privately). */
+  access: GalleryAccess;
 }
 
 export interface DraftSummary {
   sourceKey: string;
   title: string;
   savedAt: number;
+  access: GalleryAccess;
 }
 
 const PREFIX = "photo-galleries:draft:v1:";
@@ -32,10 +36,17 @@ function storage(): StorageLike | null {
   }
 }
 
-export function saveDraft(key: string, config: GalleryConfig, store: StorageLike | null = storage(), now = Date.now()): boolean {
+export function saveDraft(
+  key: string,
+  config: GalleryConfig,
+  store: StorageLike | null = storage(),
+  now = Date.now(),
+  access: GalleryAccess = "public",
+): boolean {
   if (!store) return false;
   try {
-    store.setItem(PREFIX + key, JSON.stringify({ savedAt: now, config: JSON.parse(serializeConfig(config)) }));
+    // Only the design settings: never photos, file lists or tokens.
+    store.setItem(PREFIX + key, JSON.stringify({ savedAt: now, access, config: JSON.parse(serializeConfig(config)) }));
     return true;
   } catch {
     return false; // Quota exceeded or storage unavailable.
@@ -47,9 +58,9 @@ export function loadDraft(key: string, store: StorageLike | null = storage()): S
   const raw = store.getItem(PREFIX + key);
   if (!raw) return null;
   try {
-    const value = JSON.parse(raw) as { savedAt?: unknown; config?: unknown };
+    const value = JSON.parse(raw) as { savedAt?: unknown; config?: unknown; access?: unknown };
     if (typeof value.savedAt !== "number" || typeof value.config !== "object") return null;
-    return { config: parseConfig(value.config).config, savedAt: value.savedAt, sourceKey: key };
+    return { config: parseConfig(value.config).config, savedAt: value.savedAt, sourceKey: key, access: value.access === "private" ? "private" : "public" };
   } catch {
     return null;
   }
@@ -70,7 +81,7 @@ export function listDrafts(store: StorageLike | null = storage()): DraftSummary[
     const storageKey = store.key(i);
     if (!storageKey?.startsWith(PREFIX)) continue;
     const draft = loadDraft(storageKey.slice(PREFIX.length), store);
-    if (draft) drafts.push({ sourceKey: draft.sourceKey, title: draft.config.title, savedAt: draft.savedAt });
+    if (draft) drafts.push({ sourceKey: draft.sourceKey, title: draft.config.title, savedAt: draft.savedAt, access: draft.access });
   }
   return drafts.sort((a, b) => b.savedAt - a.savedAt);
 }

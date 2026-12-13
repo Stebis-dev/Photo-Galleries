@@ -1,5 +1,5 @@
 import { Download, ImageOff } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { GalleryConfig } from "../config/types";
 import { Cover, type CoverEditing } from "../cover/Cover";
 import { deviceForWidth } from "../cover/framing";
@@ -10,7 +10,7 @@ import type { LoadedGallery } from "../sources/types";
 import { openLightbox } from "../viewer/lightbox";
 import { useResolvedPhotos } from "./dimensions";
 import { LAYOUT_COMPONENTS } from "./layouts";
-import { BATCH_SIZE, COVER_WAIT_MS, ImageGateContext, nextBatchLimit } from "./loading";
+import { BATCH_SIZE, COVER_WAIT_MS, ImageEpochContext, ImageGateContext, nextBatchLimit } from "./loading";
 import { ViewportContext, type GalleryViewport } from "./viewport";
 
 interface GalleryViewProps {
@@ -21,11 +21,17 @@ interface GalleryViewProps {
   coverEditing?: CoverEditing;
   /** Scroll container (editor preview); defaults to the window. */
   scrollContainer?: HTMLElement | null;
+  /** Extra controls in the sticky bar (e.g. the Google account menu of private galleries). */
+  barActions?: ReactNode;
+  /** Rendered inside the gallery root, so it inherits the theme (e.g. a reconnect notice). */
+  overlay?: ReactNode;
+  /** See ImageEpochContext. */
+  imageEpoch?: number;
 }
 
 const SIDE_PADDING = { desktop: 40, tablet: 28, mobile: 12 } as const;
 
-export function GalleryView({ gallery, config, viewport, coverEditing, scrollContainer }: GalleryViewProps) {
+export function GalleryView({ gallery, config, viewport, coverEditing, scrollContainer, barActions, overlay, imageEpoch = 0 }: GalleryViewProps) {
   const [rootRef, rootSize] = useElementSize<HTMLDivElement>();
   const [contentRef, contentSize] = useElementSize<HTMLDivElement>();
   const introRef = useRef<HTMLDivElement>(null);
@@ -121,6 +127,7 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
   return (
     <ViewportContext.Provider value={ctx}>
       <ImageGateContext.Provider value={gateOpen}>
+      <ImageEpochContext.Provider value={imageEpoch}>
       <div ref={rootRef} className={`pg-root pg-theme-${appearance.theme} pg-device-${device}`} style={vars}>
         <Cover config={config} photo={coverPhoto} editing={coverEditing} onScrollDown={scrollToIntro} onImageSettled={openGate} />
 
@@ -144,6 +151,7 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
                   <span>{device === "mobile" ? "All" : "Download all"}</span>
                 </a>
               )}
+              {barActions}
             </div>
           </div>
         </header>
@@ -193,6 +201,11 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
           <p className="pg-footer-meta">
             {photos.length} {photos.length === 1 ? "photograph" : "photographs"}
           </p>
+          <p className="pg-footer-legal">
+            <a href={`${import.meta.env.BASE_URL}privacy/`}>Privacy</a>
+            <span aria-hidden> · </span>
+            <a href={`${import.meta.env.BASE_URL}terms/`}>Terms</a>
+          </p>
           {gallery.credits && gallery.credits.length > 0 && (
             <p className="pg-credits">
               Demo photographs from{" "}
@@ -211,7 +224,9 @@ export function GalleryView({ gallery, config, viewport, coverEditing, scrollCon
             </p>
           )}
         </footer>
+        {overlay}
       </div>
+      </ImageEpochContext.Provider>
       </ImageGateContext.Provider>
     </ViewportContext.Provider>
   );
